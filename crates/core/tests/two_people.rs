@@ -30,7 +30,7 @@ fn team() -> Team {
     let dir = TempDir::new().unwrap();
     let shared = dir.path().join("shared");
     fs::create_dir(&shared).unwrap();
-    let ana = Project::create(&dir.path().join("ana"), "Study", "Ana", false).unwrap();
+    let ana = Project::create(&dir.path().join("ana"), "Study", "Ana").unwrap();
     let source = ana.add_source(page("I never felt safe there."), Some(b"%PDF secret")).unwrap();
     ana.connect(shared.to_str().unwrap()).unwrap();
     sync(&ana);
@@ -303,17 +303,6 @@ fn originals_and_identity_stay_off_the_shared_copy() {
 }
 
 #[test]
-fn originals_are_shared_when_the_project_says_so() {
-    let dir = TempDir::new().unwrap();
-    let p = Project::create(&dir.path().join("p"), "Lit review", "Ana", true).unwrap();
-    let s = p.add_source(page("text"), Some(b"%PDF")).unwrap();
-    let repo = git2::Repository::open(dir.path().join("p")).unwrap();
-    let tree = repo.head().unwrap().peel_to_tree().unwrap();
-    let path = format!("sources/{}/original.pdf", s.id);
-    assert!(tree.get_path(std::path::Path::new(&path)).is_ok());
-}
-
-#[test]
 fn people_can_only_remove_their_own_coding() {
     let t = team();
     let c = t.ana.add_code("Trust", RED, None).unwrap();
@@ -349,7 +338,7 @@ fn offsets_count_code_points() {
 #[test]
 fn a_different_project_is_refused() {
     let t = team();
-    let other = Project::create(&t.path("other"), "Other", "Cy", false).unwrap();
+    let other = Project::create(&t.path("other"), "Other", "Cy").unwrap();
     other.connect(t.path("shared").to_str().unwrap()).unwrap();
     let error = other.sync(None, &[]).unwrap_err().to_string();
     assert!(error.contains("different Strand project"), "{error}");

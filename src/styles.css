@@ -38,7 +38,6 @@ input:not([type="checkbox"], [type="radio"], [type="color"], [type="file"]), sel
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; }
 .field { display: grid; gap: 4px; }
 .check { display: flex; gap: 8px; align-items: baseline; }
-.check small { display: block; }
 .alert {
   position: fixed; z-index: 20; bottom: 16px; left: 50%; transform: translateX(-50%);
   display: flex; gap: 12px; align-items: center; max-width: 640px;

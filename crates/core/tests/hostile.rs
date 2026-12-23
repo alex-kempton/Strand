@@ -26,7 +26,7 @@ fn scene() -> Scene {
     let dir = TempDir::new().unwrap();
     let shared = dir.path().join("shared");
     fs::create_dir(&shared).unwrap();
-    let ana = Project::create(&dir.path().join("ana"), "Study", "Ana", false).unwrap();
+    let ana = Project::create(&dir.path().join("ana"), "Study", "Ana").unwrap();
     let source = ana.add_source(source("I never felt safe."), Some(PDF)).unwrap();
     let code = ana.add_code("Trust", "#aa3333", None).unwrap();
     ana.connect(shared.to_str().unwrap()).unwrap();
@@ -111,15 +111,6 @@ fn stray_files_in_the_project_folder_are_not_shared() {
 }
 
 #[test]
-fn nobody_can_switch_on_sharing_of_originals() {
-    let s = scene();
-    let info = ProjectInfo { share_originals: true, ..s.ana.info().unwrap() };
-    s.push(&[("project.json", &serde_json::to_string(&info).unwrap())]);
-    let _ = s.ana.sync(None, &[]);
-    assert!(!s.ana.info().unwrap().share_originals);
-}
-
-#[test]
 fn the_private_folder_cannot_be_overwritten() {
     let s = scene();
     let me = s.ana.me().unwrap().unwrap();
@@ -133,6 +124,16 @@ fn the_private_folder_cannot_be_overwritten() {
     let _ = s.ana.sync(None, &[]);
     assert_eq!(fs::read(s.root().join(pdf)).unwrap(), PDF);
     assert_eq!(s.ana.me().unwrap(), Some(me));
+}
+
+#[test]
+fn original_pdfs_are_neither_sent_nor_accepted() {
+    let s = scene();
+    let path = format!("sources/{}/original.pdf", s.source.id);
+    fs::write(s.root().join(&path), PDF).unwrap();
+    s.ana.sync(None, &[]).unwrap();
+    assert!(!shared_contains(&s, PDF));
+    s.assert_refused(&[(&path, "%PDF")]);
 }
 
 #[test]

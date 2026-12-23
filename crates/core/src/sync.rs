@@ -186,11 +186,8 @@ impl Project {
         let repo = &self.repo;
         let their_files = merge::list(&theirs.tree()?)?;
         let (info, our_info) = (check_project(repo, &their_files)?, self.info()?);
-        if info.id != our_info.id {
-            return msg("That location holds a different Strand project.");
-        }
         if !same_settings(&info, &our_info) {
-            return msg("Someone changed whether original PDFs are shared. That can't be changed after a project is created.");
+            return msg("That location holds a different Strand project.");
         }
         let Ok(base) = repo.merge_base(ours.id(), theirs.id()) else {
             return msg("That location holds an unrelated copy of this project.");

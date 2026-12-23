@@ -60,7 +60,7 @@ fn required(value: &str, what: &str) -> Result<String> {
 }
 
 impl Project {
-    pub fn create(root: &Path, name: &str, coder: &str, share_originals: bool) -> Result<Self> {
+    pub fn create(root: &Path, name: &str, coder: &str) -> Result<Self> {
         let name = required(name, "a project name")?;
         let coder = required(coder, "your name")?;
         if root.exists() && fs::read_dir(root)?.next().is_some() {
@@ -71,7 +71,7 @@ impl Project {
         let project = Project { root: root.to_path_buf(), repo };
         project.write(".gitattributes", GITATTRIBUTES.as_bytes())?;
         project.write(".gitignore", GITIGNORE.as_bytes())?;
-        let info = ProjectInfo { format: FORMAT, id: Uuid::new_v4(), name, share_originals };
+        let info = ProjectInfo { format: FORMAT, id: Uuid::new_v4(), name };
         project.write("project.json", &to_json(&info)?)?;
         let me = project.write_new_coder(&coder)?;
         project.commit(
@@ -266,20 +266,14 @@ impl Project {
             added_by: me.id,
             added_at: now()?,
         };
-        let mut paths = vec![format!("{dir}/content.txt"), format!("{dir}/source.json")];
+        let paths = [format!("{dir}/content.txt"), format!("{dir}/source.json")];
         self.write(&paths[0], text.as_bytes())?;
         self.write(&paths[1], &to_json(&source)?)?;
         if let Some(bytes) = original {
-            if self.info()?.share_originals {
-                let path = format!("{dir}/original.pdf");
-                self.write(&path, bytes)?;
-                paths.push(path);
-            } else {
-                self.write(&format!("{LOCAL}/originals/{id}.pdf"), bytes)?;
-            }
+            // Stays on this computer: it may hold details removed from the text.
+            self.write(&format!("{LOCAL}/originals/{id}.pdf"), bytes)?;
         }
-        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        self.commit(&paths, &format!("Added source \u{201c}{}\u{201d}", source.title))?;
+        self.commit(&[&paths[0], &paths[1]], &format!("Added source \u{201c}{}\u{201d}", source.title))?;
         Ok(source)
     }
 
@@ -526,13 +520,12 @@ impl Project {
             let is_new = entry.status().intersects(git2::Status::WT_NEW | git2::Status::INDEX_NEW);
             match kind(&path) {
                 None | Some(Kind::GitSettings) => continue,
-                Some(Kind::Original(_)) if is_new && !info.share_originals => continue,
                 Some(Kind::Project) => {
                     let head = self.repo.head()?.peel_to_tree()?;
                     let old = head.get_path(Path::new("project.json"))?.to_object(&self.repo)?;
                     let old = old.peel_to_blob()?;
                     if !same_settings(&serde_json::from_slice(old.content())?, &info) {
-                        return msg("The project's id, format and sharing of originals can't be changed.");
+                        return msg("The project's id and format can't be changed.");
                     }
                 }
                 _ => {}

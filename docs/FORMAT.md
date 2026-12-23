@@ -3,14 +3,13 @@
 A project is a git repository of small files, on the branch `main`.
 
 ```
-project.json                              id, name, share_originals, format version
+project.json                              id, name, format version
 coders/<id>.json                          a person's name
 sources/<id>/content.txt                  frozen text
 sources/<id>/source.json                  title, hash, page starts, provenance
-sources/<id>/original.pdf                 only if the project shares originals
 codes/<id>.json                           name, definition, colour, parent
 codings/<source>/<coder>/<id>.json        one coded passage: code, start, end, quote
-.strand/                                  this computer only; ignored by git
+.strand/                                  this computer only, including original PDFs
 ```
 
 All ids are random UUIDs, so two people never create the same file. JSON is
@@ -53,7 +52,7 @@ files at the top level. A received version is refused, and nothing changes, if:
 - an id inside a file differs from the one in its path;
 - a coding's quote differs from the frozen text, or its code, coder or source is missing;
 - a frozen source was changed or removed;
-- the project's id, `format` or `share_originals` changed;
+- the project's id or `format` changed;
 - `.gitignore` or `.gitattributes` differ from the standard ones.
 
 ## Changes to this format

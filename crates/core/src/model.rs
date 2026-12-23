@@ -10,8 +10,6 @@ pub struct ProjectInfo {
     pub format: u32,
     pub id: Uuid,
     pub name: String,
-    /// Whether original PDFs are stored in git alongside the frozen text.
-    pub share_originals: bool,
 }
 
 /// `coders/<id>.json`

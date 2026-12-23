@@ -16,8 +16,8 @@ Status: early prototype. Don't rely on it as the only copy of real data.
 
 **What Strand does**
 
-- Original PDFs stay on the computer that imported them, unless the project was
-  created with "Also share the original PDFs". Nobody can switch that on later.
+- Original PDFs are never shared. A copy stays in the hidden `.strand` folder on
+  the computer that imported them.
 - Only files belonging to the project format are sent. Other files you put in
   the project folder stay on your computer.
 - Everything received is checked before it touches your copy. Changed frozen

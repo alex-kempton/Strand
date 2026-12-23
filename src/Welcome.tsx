@@ -49,7 +49,6 @@ export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) =>
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
   const [coder, setCoder] = useState("");
-  const [share, setShare] = useState(false);
   const [url, setUrl] = useState("");
   const [signIn, setSignIn] = useState(false);
   const [username, setUsername] = useState("");
@@ -68,7 +67,7 @@ export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) =>
 
   const submit = () => {
     if (mode === "open") return go(() => api.openProject(path));
-    if (mode === "new") return go(() => api.createProject(path, name, coder, share));
+    if (mode === "new") return go(() => api.createProject(path, name, coder));
     return go(async () => {
       try {
         const snap = await api.cloneProject(url, path, signIn ? { username, password } : null);
@@ -121,18 +120,6 @@ export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) =>
           value={path}
           onChange={setPath}
         />
-        {mode === "new" && (
-          <label className="check">
-            <input type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} />
-            <span>
-              Also share the original PDFs
-              <small>
-                Leave this off if they contain names or other details you will remove from the text.
-                It can't be undone once shared.
-              </small>
-            </span>
-          </label>
-        )}
         {mode === "join" && signIn && (
           <SignInFields {...{ username, setUsername, password, setPassword }} />
         )}

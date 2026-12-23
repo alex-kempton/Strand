@@ -32,7 +32,7 @@ export interface Coding {
 }
 export interface Snapshot {
   path: string;
-  project: { id: string; name: string; share_originals: boolean };
+  project: { id: string; name: string };
   me: string | null;
   coders: Coder[];
   sources: Source[];
@@ -75,8 +75,8 @@ export function asFailure(e: unknown): Failure {
 }
 
 export const api = {
-  createProject: (path: string, name: string, coder: string, shareOriginals: boolean) =>
-    invoke<Snapshot>("create_project", { path, name, coder, shareOriginals }),
+  createProject: (path: string, name: string, coder: string) =>
+    invoke<Snapshot>("create_project", { path, name, coder }),
   openProject: (path: string) => invoke<Snapshot>("open_project", { path }),
   cloneProject: (url: string, path: string, creds: Credentials | null) =>
     invoke<Snapshot>("clone_project", { url, path, creds }),

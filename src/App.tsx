@@ -56,7 +56,6 @@ export function App() {
         {alert}
         <Importer
           file={view.file}
-          shareOriginal={snap.project.share_originals}
           run={run}
           onCancel={() => setView(null)}
           onFrozen={(id, next) => {

@@ -78,9 +78,8 @@ fn create_project(
     path: String,
     name: String,
     coder: String,
-    share_originals: bool,
 ) -> Reply<Snapshot> {
-    let project = Project::create(&folder(&path)?, &name, &coder, share_originals)?;
+    let project = Project::create(&folder(&path)?, &name, &coder)?;
     lock(&app).opened(project)
 }
 

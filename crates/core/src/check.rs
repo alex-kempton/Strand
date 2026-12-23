@@ -30,7 +30,6 @@ pub(crate) enum Kind {
     Code(Uuid),
     SourceInfo(Uuid),
     SourceText(Uuid),
-    Original(Uuid),
     Coding { source: Uuid, coder: Uuid, id: Uuid },
 }
 
@@ -50,7 +49,6 @@ pub(crate) fn kind(path: &str) -> Option<Kind> {
         ["codes", file] => Kind::Code(json(file)?),
         ["sources", dir, "source.json"] => Kind::SourceInfo(id(dir)?),
         ["sources", dir, "content.txt"] => Kind::SourceText(id(dir)?),
-        ["sources", dir, "original.pdf"] => Kind::Original(id(dir)?),
         ["codings", source, coder, file] => {
             Kind::Coding { source: id(source)?, coder: id(coder)?, id: json(file)? }
         }
@@ -63,10 +61,9 @@ pub(crate) fn valid_colour(colour: &str) -> bool {
     hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Settings fixed when the project is created. Changing `share_originals`
-/// later would send colleagues' original files without them agreeing to it.
+/// What makes this the same project; fixed when it is created.
 pub(crate) fn same_settings(a: &ProjectInfo, b: &ProjectInfo) -> bool {
-    (a.id, a.format, a.share_originals) == (b.id, b.format, b.share_originals)
+    (a.id, a.format) == (b.id, b.format)
 }
 
 /// Check that a complete version of a project is well-formed.
@@ -118,7 +115,7 @@ pub(crate) fn check_project(repo: &Repository, files: &Files) -> Result<ProjectI
                 texts.insert(id, text);
                 ok
             }
-            Some(Kind::SourceText(id) | Kind::Original(id)) => {
+            Some(Kind::SourceText(id)) => {
                 files.contains_key(&format!("sources/{id}/source.json"))
             }
             Some(Kind::Note | Kind::Project | Kind::Coding { .. }) => true,

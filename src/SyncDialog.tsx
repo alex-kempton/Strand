@@ -120,7 +120,6 @@ export function SyncDialog(props: {
           <p className="warning">
             Everyone with access to that place will get your texts, codes and history. What you
             share stays in the history even if it is removed later.
-            {snap.project.share_originals && " This project also shares the original PDFs."}
           </p>
           <label className="check">
             <input
