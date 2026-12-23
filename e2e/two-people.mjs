@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -118,6 +118,7 @@ class Person {
   }
   /** Select words by dragging the real mouse pointer across them. */
   async select(words) {
+    await this.find(".text", words);
     const box = await this.run(
       `const walk = document.createTreeWalker(document.querySelector(".text"), NodeFilter.SHOW_TEXT);
        for (let n; (n = walk.nextNode()); ) {
@@ -141,6 +142,7 @@ class Person {
   }
   /** Select as touch does: the system changes the selection, then a button. */
   async touchSelect(words) {
+    await this.find(".text", words);
     const found = await this.run(
       `const text = document.querySelector(".text");
        text.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
@@ -166,6 +168,16 @@ class Person {
     await this.select(words);
     await this.type("#pick-code", name + "\uE007");
     await this.find("mark", words.slice(0, 8));
+  }
+  /** Press keys one by one, wherever the cursor is. */
+  async press(text) {
+    const actions = [...text].flatMap((value) => [{ type: "keyDown", value }, { type: "keyUp", value }]);
+    await this.call("POST", "/actions", { actions: [{ type: "key", id: "keys", actions }] });
+  }
+  /** Continue the open memo by clicking in the space below its text. */
+  async write(text) {
+    await this.click("#memo-text");
+    await this.press(text);
   }
   async sync() {
     await this.click("#sync");
@@ -326,12 +338,17 @@ try {
   await ana.sync();
   await ben.sync();
   await ben.open(".memos button", "What is trust?");
-  const written = (p) => p.run("return document.querySelector('#memo-text').value");
-  assert.equal(await written(ben), "First idea.\n\nSecond idea.");
+  await ben.find("#memo-text", "Second idea.");
+  const written = (p) => {
+    const [root] = p === ana ? [join(dir, "ana-project")] : [join(dir, "Ben/data")];
+    const file = readdirSync(root, { recursive: true }).find((f) => f.endsWith("text.md"));
+    return readFileSync(join(root, file), "utf8");
+  };
+  assert.equal(written(ben), "First idea.\n\nSecond idea.\n");
 
   // Both change the same paragraph, and keep both versions.
-  await ana.type("#memo-text", " Ana adds this.");
-  await ben.type("#memo-text", " Ben adds that.");
+  await ana.write(" Ana adds this.");
+  await ben.write(" Ben adds that.");
   await ana.sync();
   await ben.click("#sync");
   await ben.click("input[value=both]");
@@ -341,12 +358,57 @@ try {
   await ben.click("#sync-close");
   await ana.sync();
   for (const p of [ana, ben]) {
-    const text = await written(p);
+    const text = written(p);
     assert(text.includes("Ana adds this.") && text.includes("Ben adds that."), text);
+    await p.find("#memo-text", "Ana adds this.");
   }
   await ana.click("button", "Show history");
   await ana.find(".history", "kept both");
   await ana.shot("12-memo");
+
+  // Ana links to a code while writing, by typing.
+  await ana.write("\uE007\uE007Compare [[Barr");
+  await ana.find(".cm-tooltip-autocomplete li", "Barriers");
+  await ana.shot("13-suggest");
+  await sleep(200);
+  await ana.press("\uE007");
+  await ana.find(".chip.code", "Barriers");
+  assert.match(await ana.text("#memo-text"), /Compare Barriers/);
+
+  // She quotes an uncoded passage, and follows the links both ways.
+  await ana.open(".sources button", "Interview 1");
+  await ana.select("one nurse who listened");
+  await ana.click(".picker .switch");
+  await ana.shot("14-quote");
+  await ana.type("#pick-code", "\uE007");
+  await ana.find(".toast", "What is trust?");
+  await ana.find("mark.quoted", "one nurse who listened");
+  await ana.click("mark.quoted");
+  await ana.find("aside .quoted-in", "What is trust?");
+  await ana.shot("15-quoted");
+  await ana.click(".toast button", "Open memo");
+  await ana.find(".quote-line", "one nurse who listened");
+  await ana.shot("16-memo");
+  await ana.click(".chip.passage", "Interview 1, p. 2");
+  await ana.find("mark.quoted[aria-pressed=true]", "one nurse who listened");
+  await ana.open(".codes button", "Barriers");
+  await ana.click(".mentioned button", "What is trust?");
+
+  // A renamed code shows its new name in the memo.
+  await ana.click(".chip.code", "Barriers");
+  await ana.type(".code-view .code-name", "Closed doors", { clear: true });
+  await ana.click("#save-code");
+  await ana.find("#save-code:disabled");
+  await ana.open(".memos button", "What is trust?");
+  await ana.find(".chip.code", "Closed doors");
+
+  // Ben sees the quote and the link too, by touch-sized screen.
+  await ana.sync();
+  await ben.sync();
+  await ben.find(".chip.code", "Closed doors");
+  await ben.shot("17-memo-narrow");
+  await ben.click(".chip.passage");
+  await ben.find("mark.quoted", "one nurse who listened");
 
   // The original files stayed with Ana.
   const originals = readdirSync(join(dir, "ana-project/.strand/originals")).map((f) => f.slice(-4));

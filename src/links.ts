@@ -1,0 +1,121 @@
+// Links between memos and everything else. They live in a memo's text as
+// ordinary Markdown links, so nothing else has to be stored or merged:
+//   [Trust](strand:code/<id>)
+//   [Interview 1, p. 2](strand:passage/<source>/<start>-<end>)
+
+import type { Memo, Snapshot, Source } from "./api";
+
+export type Target =
+  | { kind: "code" | "source" | "memo"; id: string }
+  | { kind: "passage"; id: string; start: number; end: number };
+
+export interface Link {
+  /** Where the whole link is in the memo's text, in UTF-16 units. */
+  from: number;
+  to: number;
+  label: string;
+  target: Target;
+}
+
+const ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const LINK = new RegExp(
+  `\\[([^\\[\\]\\n]*)\\]\\(strand:(?:(code|source|memo)/(${ID})|passage/(${ID})/(\\d{1,9})-(\\d{1,9}))\\)`,
+  "g",
+);
+
+export function findLinks(text: string): Link[] {
+  return [...text.matchAll(LINK)].map((m) => ({
+    from: m.index,
+    to: m.index + m[0].length,
+    label: m[1]!,
+    target: m[2]
+      ? { kind: m[2] as "code" | "source" | "memo", id: m[3]! }
+      : { kind: "passage", id: m[4]!, start: Number(m[5]), end: Number(m[6]) },
+  }));
+}
+
+export function writeLink(label: string, target: Target): string {
+  const where =
+    target.kind === "passage"
+      ? `passage/${target.id}/${target.start}-${target.end}`
+      : `${target.kind}/${target.id}`;
+  // Brackets would end the link early.
+  const safe = label.replace(/\[/g, "(").replace(/\]/g, ")").replace(/\s+/g, " ").trim();
+  return `[${safe}](strand:${where})`;
+}
+
+/** Text with links as just their names, for places that only show it. */
+export function withoutLinks(text: string): string {
+  return text.replace(LINK, "$1");
+}
+
+/** "Interview 1, p. 2", or just the title for sources without pages. */
+export function placeName(source: Source, start: number): string {
+  if (source.pages.length < 2) return source.title;
+  return `${source.title}, p. ${source.pages.filter((p) => p <= start).length}`;
+}
+
+/** Add a passage to the end of a memo, with a link back to it. */
+export function addQuote(
+  memo: string,
+  quote: string,
+  source: Source,
+  start: number,
+  end: number,
+): string {
+  const lines = quote.split("\n").map((line) => `> ${line}`.trimEnd());
+  const link = writeLink(placeName(source, start), { kind: "passage", id: source.id, start, end });
+  const before = memo.trimEnd();
+  return `${before}${before ? "\n\n" : ""}${lines.join("\n")}\n> ${link}\n\n`;
+}
+
+export type Names = Pick<Snapshot, "codes" | "sources" | "memos">;
+
+/** What a link points at now, or `null` if it is gone. */
+export function describe(target: Target, names: Names): { label: string; colour?: string } | null {
+  switch (target.kind) {
+    case "code": {
+      const code = names.codes.find((c) => c.id === target.id);
+      return code ? { label: code.name, colour: code.colour } : null;
+    }
+    case "memo": {
+      const memo = names.memos.find((m) => m.id === target.id);
+      return memo ? { label: memo.title } : null;
+    }
+    case "source": {
+      const source = names.sources.find((s) => s.id === target.id);
+      return source ? { label: source.title } : null;
+    }
+    case "passage": {
+      const source = names.sources.find((s) => s.id === target.id);
+      const valid = source && target.start < target.end && target.end <= source.length;
+      return valid ? { label: placeName(source, target.start) } : null;
+    }
+  }
+}
+
+/** Memos that link to something. Quoting a passage mentions its source too. */
+export function mentionedIn(memos: Memo[], kind: "code" | "source" | "memo", id: string): Memo[] {
+  return memos.filter((memo) =>
+    findLinks(memo.text).some(
+      ({ target: t }) => t.id === id && (t.kind === kind || (kind === "source" && t.kind === "passage")),
+    ),
+  );
+}
+
+export interface Quoted {
+  memo: Memo;
+  start: number;
+  end: number;
+}
+
+/** Passages of a source that memos quote. */
+export function quotedPassages(memos: Memo[], source: Source): Quoted[] {
+  return memos.flatMap((memo) =>
+    findLinks(memo.text).flatMap(({ target: t }) =>
+      t.kind === "passage" && t.id === source.id && t.start < t.end && t.end <= source.length
+        ? [{ memo, start: t.start, end: t.end }]
+        : [],
+    ),
+  );
+}

@@ -64,3 +64,19 @@ files at the top level. A received version is refused, and nothing changes, if:
 Add a field freely if older versions can ignore it, but note that merging
 preserves unknown fields while editing a code in an older version drops them.
 Anything else needs a higher `format` number, which older versions refuse to open.
+
+## Links in memos
+
+Memos are Markdown. Links to other parts of the project are ordinary links with
+a `strand:` address, so memos stay readable in any program:
+
+```
+[Trust](strand:code/<id>)
+[Interview 1](strand:source/<id>)
+[Other memo](strand:memo/<id>)
+[Interview 1, p. 2](strand:passage/<source>/<start>-<end>)
+```
+
+Passages use the same positions as codings. The app shows the current name of
+what a link points at; the name in the text is used if it has been deleted.
+"Mentioned in" lists are worked out from these links and never stored.

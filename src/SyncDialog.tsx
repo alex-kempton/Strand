@@ -1,3 +1,4 @@
+import { withoutLinks } from "./links";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
@@ -81,7 +82,7 @@ export function SyncDialog(props: {
     if (conflict.field === "colour") {
       return <span className="swatch" style={{ background: String(value) }} title={String(value)} />;
     }
-    return value === "" ? <em>Empty</em> : String(value);
+    return value === "" ? <em>Empty</em> : withoutLinks(String(value));
   };
 
   if (step.kind === "working") {

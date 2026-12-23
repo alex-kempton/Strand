@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { HistoryList, type Run } from "./App";
 import { api, type HistoryEntry, type Memo, type Snapshot } from "./api";
 import { readFile, TEXT_FILES } from "./files";
+import { mentionedIn, type Target } from "./links";
+import { MemoEditor } from "./MemoEditor";
+import { MentionedIn } from "./MentionedIn";
 import { Dialog, when } from "./ui";
 
 /** Files end with a newline, which would look like an empty line here. */
@@ -18,6 +21,7 @@ export function MemoView(props: {
   flush: RefObject<(() => Promise<void>) | null>;
   onSnap: (snap: Snapshot) => void;
   onDeleted: () => void;
+  onOpen: (target: Target) => void;
 }) {
   const { memo, snap, run, flush, onSnap } = props;
   const [title, setTitle] = useState(memo.title);
@@ -101,13 +105,16 @@ export function MemoView(props: {
         Started by {snap.coders.find((c) => c.id === memo.created_by)?.name ?? "someone"},{" "}
         {when(memo.created_at)}. Everyone in the project can read and edit it.
       </p>
-      <textarea
-        id="memo-text"
-        aria-label="Memo"
-        placeholder="Write down an idea, a question or a decision…"
-        value={text}
-        onChange={(e) => edit({ text: e.target.value })}
+      <MemoEditor
+        text={text}
+        names={snap}
+        onChange={(text) => edit({ text })}
         onBlur={() => void save()}
+        onOpen={props.onOpen}
+      />
+      <MentionedIn
+        memos={mentionedIn(snap.memos, "memo", memo.id)}
+        onOpen={(id) => props.onOpen({ kind: "memo", id })}
       />
       <div className="row">
         {text === "" && (

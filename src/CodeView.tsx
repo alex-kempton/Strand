@@ -2,6 +2,8 @@ import { useState } from "react";
 import { HistoryList, type Run } from "./App";
 import { api, type Code, type Coding, type HistoryEntry, type Snapshot } from "./api";
 import { flatten } from "./CodeTree";
+import { mentionedIn } from "./links";
+import { MentionedIn } from "./MentionedIn";
 
 export function CodeView(props: {
   code: Code;
@@ -11,6 +13,7 @@ export function CodeView(props: {
   onSnap: (snap: Snapshot) => void;
   onDeleted: () => void;
   onOpen: (source: string, at: number) => void;
+  onOpenMemo: (id: string) => void;
 }) {
   const { code, snap, run } = props;
   const [edits, setEdits] = useState<Partial<Code>>({});
@@ -109,6 +112,7 @@ export function CodeView(props: {
         </div>
       </form>
       {history && <HistoryList entries={history} />}
+      <MentionedIn memos={mentionedIn(snap.memos, "code", code.id)} onOpen={props.onOpenMemo} />
 
       <h2>
         {codings.length} {codings.length === 1 ? "passage" : "passages"}

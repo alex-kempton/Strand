@@ -4,6 +4,7 @@ import { CodeTree } from "./CodeTree";
 import { CodeView } from "./CodeView";
 import { TEXT_FILES } from "./files";
 import { Importer } from "./Importer";
+import type { Target } from "./links";
 import { MemoView } from "./MemoView";
 import { Reader } from "./Reader";
 import { SyncDialog } from "./SyncDialog";
@@ -56,6 +57,14 @@ export function App() {
     setView(next);
     if (window.innerWidth <= 1000) setListOpen(false);
   };
+
+  const follow = (target: Target) =>
+    go(
+      target.kind === "passage"
+        ? { kind: "source", id: target.id, at: target.start }
+        : { kind: target.kind, id: target.id },
+    );
+  const openMemo = (id: string) => go({ kind: "memo", id });
 
   const alert = error && (
     <div className="alert" role="alert">
@@ -239,6 +248,7 @@ export function App() {
             codings={codings.filter((c) => c.source === source.id)}
             run={run}
             onSnap={setSnap}
+            onOpenMemo={openMemo}
           />
         ) : code ? (
           <CodeView
@@ -250,6 +260,7 @@ export function App() {
             onSnap={setSnap}
             onDeleted={() => setView(null)}
             onOpen={(id, at) => setView({ kind: "source", id, at })}
+            onOpenMemo={openMemo}
           />
         ) : memo ? (
           <MemoView
@@ -260,6 +271,7 @@ export function App() {
             flush={flush}
             onSnap={setSnap}
             onDeleted={() => setView(null)}
+            onOpen={follow}
           />
         ) : (
           <p className="empty">Choose a source to read, a code to see what it gathers, or a memo to write in.</p>
