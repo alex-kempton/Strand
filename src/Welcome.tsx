@@ -2,6 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
 import type { Run } from "./App";
 import { api, asFailure, type Snapshot } from "./api";
+import { approve } from "./ui";
 
 const RECENT = "recent-projects";
 
@@ -70,7 +71,9 @@ export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) =>
     if (mode === "new") return go(() => api.createProject(path, name, coder, share));
     return go(async () => {
       try {
-        return await api.cloneProject(url, path, signIn ? { username, password } : null);
+        const snap = await api.cloneProject(url, path, signIn ? { username, password } : null);
+        if (snap.remote) approve(snap.path, snap.remote);
+        return snap;
       } catch (e) {
         if (asFailure(e).kind === "auth") setSignIn(true);
         throw e;

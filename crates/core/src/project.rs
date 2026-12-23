@@ -6,6 +6,7 @@ use git2::{Repository, RepositoryInitOptions, Signature};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::check::{check_format, kind, same_settings, valid_colour, Kind};
 use crate::error::{msg, Error, Result};
 use crate::freeze::{join_pages, sha256_hex};
 use crate::model::*;
@@ -17,8 +18,8 @@ pub(crate) const REMOTE_BRANCH: &str = "refs/remotes/origin/main";
 const LOCAL: &str = ".strand";
 
 // `-text` stops git rewriting line endings, which would break frozen hashes.
-const GITATTRIBUTES: &str = "* -text\n";
-const GITIGNORE: &str = ".strand/\n.DS_Store\nThumbs.db\n";
+pub(crate) const GITATTRIBUTES: &str = "* -text\n";
+pub(crate) const GITIGNORE: &str = ".strand/\n.DS_Store\nThumbs.db\n";
 
 pub struct Project {
     pub(crate) root: PathBuf,
@@ -44,8 +45,10 @@ pub(crate) fn to_json(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+fn now() -> Result<String> {
+    let now = time::OffsetDateTime::now_utc().truncate_to_second();
+    now.format(&time::format_description::well_known::Rfc3339)
+        .map_err(|e| Error::Message(format!("Could not read the clock: {e}")))
 }
 
 fn required(value: &str, what: &str) -> Result<String> {
@@ -63,7 +66,7 @@ impl Project {
         if root.exists() && fs::read_dir(root)?.next().is_some() {
             return msg("That folder is not empty. Choose a new or empty folder.");
         }
-        fs::create_dir_all(root)?;
+        create_private_dir(root)?;
         let repo = Repository::init_opts(root, RepositoryInitOptions::new().initial_head("main")?)?;
         let project = Project { root: root.to_path_buf(), repo };
         project.write(".gitattributes", GITATTRIBUTES.as_bytes())?;
@@ -261,7 +264,7 @@ impl Project {
             original_sha256: original.map(sha256_hex),
             extractor: new.extractor,
             added_by: me.id,
-            added_at: now(),
+            added_at: now()?,
         };
         let mut paths = vec![format!("{dir}/content.txt"), format!("{dir}/source.json")];
         self.write(&paths[0], text.as_bytes())?;
@@ -342,8 +345,7 @@ impl Project {
     }
 
     fn check_code(&self, code: &Code) -> Result<()> {
-        let hex = code.colour.strip_prefix('#').unwrap_or("");
-        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !valid_colour(&code.colour) {
             return msg("That is not a valid colour.");
         }
         let codes: Vec<Code> = self.read_dir_json("codes")?;
@@ -398,7 +400,7 @@ impl Project {
             start,
             end,
             quote: actual,
-            created_at: now(),
+            created_at: now()?,
         };
         let path = format!("{dir}/{}.json", file.id);
         self.write(&path, &to_json(&file)?)?;
@@ -474,7 +476,9 @@ impl Project {
         let target = self.root.join(path);
         fs::create_dir_all(target.parent().expect("project paths have parents"))?;
         let tmp_dir = self.root.join(LOCAL);
-        fs::create_dir_all(&tmp_dir)?;
+        if !tmp_dir.exists() {
+            create_private_dir(&tmp_dir)?;
+        }
         let tmp = tmp_dir.join(format!("tmp-{}", Uuid::new_v4()));
         fs::write(&tmp, bytes)?;
         fs::rename(&tmp, target)?;
@@ -510,14 +514,29 @@ impl Project {
 
     /// Record edits made to project files by other programs, or left behind
     /// by a crash, so that syncing starts from a clean state. Changes to
-    /// frozen sources are refused instead.
+    /// frozen sources are refused, and files that aren't part of the project
+    /// are left alone: they may be private.
     pub(crate) fn commit_outside_edits(&self) -> Result<()> {
         let mut options = git2::StatusOptions::new();
         options.include_untracked(true).recurse_untracked_dirs(true);
+        let info = self.info()?;
         let mut paths = Vec::new();
         for entry in self.repo.statuses(Some(&mut options))?.iter() {
             let path = String::from_utf8_lossy(entry.path_bytes()).into_owned();
             let is_new = entry.status().intersects(git2::Status::WT_NEW | git2::Status::INDEX_NEW);
+            match kind(&path) {
+                None | Some(Kind::GitSettings) => continue,
+                Some(Kind::Original(_)) if is_new && !info.share_originals => continue,
+                Some(Kind::Project) => {
+                    let head = self.repo.head()?.peel_to_tree()?;
+                    let old = head.get_path(Path::new("project.json"))?.to_object(&self.repo)?;
+                    let old = old.peel_to_blob()?;
+                    if !same_settings(&serde_json::from_slice(old.content())?, &info) {
+                        return msg("The project's id, format and sharing of originals can't be changed.");
+                    }
+                }
+                _ => {}
+            }
             if path.starts_with("sources/") && !is_new {
                 return msg("Frozen source text has been changed outside Strand. Restore it before syncing.");
             }
@@ -536,9 +555,14 @@ impl Project {
     }
 }
 
-pub(crate) fn check_format(info: &ProjectInfo) -> Result<()> {
-    if info.format > FORMAT {
-        return msg("This project was made with a newer version of Strand. Please update.");
+/// Create a folder that other users of this computer can't look into.
+/// On Windows, folders inside the user's profile already are.
+pub(crate) fn create_private_dir(path: &Path) -> Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }

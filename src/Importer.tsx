@@ -7,6 +7,7 @@ import { Dialog } from "./ui";
 
 export function Importer(props: {
   file: File;
+  shareOriginal: boolean;
   run: Run;
   onCancel: () => void;
   onFrozen: (id: string, snap: Snapshot) => void;
@@ -169,6 +170,12 @@ export function Importer(props: {
             Once frozen, the text can't be edited, so that everyone's coding keeps pointing at the
             same words. Check that names and other identifying details are gone.
           </p>
+          {props.shareOriginal && (
+            <p className="warning">
+              This project also shares the original PDF, exactly as it is, with everyone who has
+              access.
+            </p>
+          )}
           <div className="actions">
             <button onClick={() => setConfirming(false)}>Keep checking</button>
             <button className="primary" id="freeze" disabled={busy} onClick={freeze}>

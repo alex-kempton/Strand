@@ -44,6 +44,18 @@ shared version:
 
 Nothing on disk or in the shared location changes until every choice is made.
 
+## What is accepted
+
+Files not listed above are neither sent nor accepted, except `.md` and `.txt`
+files at the top level. A received version is refused, and nothing changes, if:
+
+- any file is a link, has an unexpected path, or can't be read;
+- an id inside a file differs from the one in its path;
+- a coding's quote differs from the frozen text, or its code, coder or source is missing;
+- a frozen source was changed or removed;
+- the project's id, `format` or `share_originals` changed;
+- `.gitignore` or `.gitattributes` differ from the standard ones.
+
 ## Changes to this format
 
 Add a field freely if older versions can ignore it, but note that merging

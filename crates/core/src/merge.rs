@@ -12,8 +12,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::error::{msg, Error, Result};
-use crate::freeze::sha256_hex;
-use crate::model::{Code, CodingFile, Source};
+use crate::model::{Code, CodingFile};
 use crate::project::to_json;
 
 pub(crate) type Files = BTreeMap<String, Oid>;
@@ -79,36 +78,6 @@ pub(crate) fn list(tree: &Tree) -> Result<Files> {
         Some(path) => msg(format!("The shared project contains a link, which isn't allowed: {path}")),
         None => Ok(files),
     }
-}
-
-/// Check that a colleague's version left existing frozen sources alone and
-/// that any new ones match their hashes.
-pub(crate) fn check_sources(repo: &Repository, base: &Files, theirs: &Files) -> Result<()> {
-    for (path, id) in base.iter().filter(|(p, _)| p.starts_with("sources/")) {
-        if theirs.get(path) != Some(id) {
-            return msg(format!(
-                "A frozen source was changed or removed in the shared project ({path}). Nothing has been synced."
-            ));
-        }
-    }
-    for (path, id) in theirs {
-        let Some(dir) = path.strip_suffix("/source.json") else { continue };
-        if base.contains_key(path) {
-            continue;
-        }
-        let source: Source = parse(repo, path, *id)?;
-        let intact = match theirs.get(&format!("{dir}/content.txt")) {
-            Some(text) => sha256_hex(repo.find_blob(*text)?.content()) == source.sha256,
-            None => false,
-        };
-        if !intact {
-            return msg(format!(
-                "The text of \u{201c}{}\u{201d} in the shared project doesn't match its fingerprint. Nothing has been synced.",
-                source.title
-            ));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn merge(
@@ -329,7 +298,7 @@ fn repair(repo: &Repository, ours: &Files, theirs: &Files, out: &mut Merged) -> 
 }
 
 /// The smallest id in some parent loop, so every computer picks the same one.
-fn find_loop(codes: &BTreeMap<Uuid, Code>) -> Option<Uuid> {
+pub(crate) fn find_loop(codes: &BTreeMap<Uuid, Code>) -> Option<Uuid> {
     codes.keys().copied().find(|start| {
         let mut seen = BTreeSet::new();
         let mut at = codes[start].parent;
@@ -350,7 +319,7 @@ fn object(repo: &Repository, id: Oid) -> Result<Option<Map<String, Value>>> {
     Ok(serde_json::from_slice(repo.find_blob(id)?.content()).ok())
 }
 
-pub(crate) fn parse<T: serde::de::DeserializeOwned>(
+fn parse<T: serde::de::DeserializeOwned>(
     repo: &Repository,
     path: &str,
     id: Oid,

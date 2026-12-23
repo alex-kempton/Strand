@@ -3,6 +3,7 @@
 //! A project is a folder of small text files kept in git (see `docs/FORMAT.md`).
 //! `project` reads and changes that folder; `sync` exchanges it with colleagues.
 
+mod check;
 mod error;
 mod freeze;
 mod merge;

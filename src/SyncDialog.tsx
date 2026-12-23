@@ -7,7 +7,7 @@ import {
   type Resolution,
   type Snapshot,
 } from "./api";
-import { Dialog } from "./ui";
+import { approve, Dialog, isApproved } from "./ui";
 import { SignInFields } from "./Welcome";
 
 type Step =
@@ -31,7 +31,8 @@ export function SyncDialog(props: {
   onClose: () => void;
 }) {
   const { snap, onSnap } = props;
-  const [step, setStep] = useState<Step>(snap.remote ? { kind: "working" } : { kind: "connect" });
+  const ready = snap.remote !== null && isApproved(snap.path, snap.remote);
+  const [step, setStep] = useState<Step>(ready ? { kind: "working" } : { kind: "connect" });
   const [target, setTarget] = useState(snap.remote ?? "");
   const [allowed, setAllowed] = useState(false);
   const [username, setUsername] = useState("");
@@ -64,11 +65,11 @@ export function SyncDialog(props: {
 
   const started = useRef(false);
   useEffect(() => {
-    if (snap.remote && !started.current) {
+    if (ready && !started.current) {
       started.current = true;
       void sync(null, []);
     }
-  }, [snap.remote, sync]);
+  }, [ready, sync]);
 
   const show = (conflict: Conflict, value: unknown) => {
     if (conflict.field === "parent") {
@@ -97,7 +98,9 @@ export function SyncDialog(props: {
             e.preventDefault();
             started.current = true;
             try {
-              onSnap(await api.connect(target));
+              const next = await api.connect(target);
+              if (next.remote) approve(next.path, next.remote);
+              onSnap(next);
               await sync(null, []);
             } catch (err) {
               setStep({ kind: "connect", error: asFailure(err).message });
@@ -214,6 +217,7 @@ export function SyncDialog(props: {
         <p className="error" role="alert">{step.message} Your own work is safe on this computer.</p>
       ) : (
         <>
+          <p className="hint">Shared at {snap.remote}</p>
           <p>
             {step.received === 0 && step.sent === 0
               ? "Everyone was already up to date."

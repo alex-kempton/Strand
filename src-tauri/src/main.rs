@@ -55,6 +55,8 @@ impl App {
         let snapshot = project.snapshot()?;
         self.project = Some(project);
         self.pending_original = None;
+        // Sign-in details belong to one project's server.
+        self.creds = None;
         Ok(snapshot)
     }
 }
@@ -97,8 +99,9 @@ fn clone_project(
 ) -> Reply<Snapshot> {
     let project = Project::clone_from(&url, &folder(&path)?, creds.as_ref())?;
     let mut app = lock(&app);
+    let snapshot = app.opened(project)?;
     app.creds = creds;
-    app.opened(project)
+    Ok(snapshot)
 }
 
 #[tauri::command(async)]

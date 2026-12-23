@@ -12,14 +12,32 @@ A desktop app for coding qualitative texts together. *Strand is a working title.
 
 Status: early prototype. Don't rely on it as the only copy of real data.
 
-## Privacy
+## Privacy and security
+
+**What Strand does**
 
 - Original PDFs stay on the computer that imported them, unless the project was
-  created with "Also share the original PDFs".
-- Anything synced stays in the shared history, even if later removed. Anonymise
-  text before freezing it.
-- Files on your computer are not encrypted by Strand. Use disk encryption.
+  created with "Also share the original PDFs". Nobody can switch that on later.
+- Only files belonging to the project format are sent. Other files you put in
+  the project folder stay on your computer.
+- Everything received is checked before it touches your copy. Changed frozen
+  texts, misquoted passages and unexpected files stop the sync.
+- Unencrypted `http://` and `git://` addresses are refused.
 - Sign-in details typed into Strand are kept in memory until the project closes.
+- On Mac and Linux, other users of the computer can't open the project folder.
+
+**What it can't do**
+
+- **Prove who did what.** Someone with access to the shared repository can use
+  plain git to add, remove or change coding under a colleague's name. Only share
+  with people you trust; the git history lets you see and undo it.
+- **Take back what was shared.** Synced material stays in the shared history and
+  in colleagues' copies. Anonymise text before freezing it.
+- **Encrypt your files.** Use disk encryption, and a shared location approved for
+  your data. Whoever runs that location can read everything in it.
+
+If you find a security problem, please report it privately through the
+repository's *Security* tab rather than in a public issue.
 
 ## Develop
 

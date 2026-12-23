@@ -260,7 +260,8 @@ fn tampering_with_plain_git_is_refused_by_colleagues() {
     let repo = git2::Repository::open(t.path("ana")).unwrap();
     let dir = format!("sources/{}", t.source.id);
     let text = "I always felt safe there.\n";
-    let forged = Source { sha256: sha256_hex(text.as_bytes()), ..t.source.clone() };
+    let forged =
+        Source { sha256: sha256_hex(text.as_bytes()), length: text.len(), ..t.source.clone() };
     fs::write(t.path("ana").join(&dir).join("content.txt"), text).unwrap();
     fs::write(
         t.path("ana").join(&dir).join("source.json"),

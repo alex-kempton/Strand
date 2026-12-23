@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Once;
 
-use git2::build::{CheckoutBuilder, RepoBuilder};
+use git2::build::{CheckoutBuilder, CloneLocal, RepoBuilder};
 use git2::{
     Commit, Cred, CredentialType, ErrorCode, FetchOptions, Index, IndexEntry, IndexTime,
     PushOptions, RemoteCallbacks, Repository, RepositoryInitMode, RepositoryInitOptions,
@@ -11,9 +11,9 @@ use git2::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::{msg, Result};
+use crate::check::{check_address, check_frozen, check_project, same_settings};
 use crate::merge::{self, Conflict, Files, Resolution};
-use crate::project::{check_format, entry_id, Project, BRANCH, REMOTE_BRANCH};
-use crate::ProjectInfo;
+use crate::project::{create_private_dir, entry_id, Project, BRANCH, REMOTE_BRANCH};
 
 #[derive(Clone, Deserialize)]
 pub struct Credentials {
@@ -33,6 +33,7 @@ impl Project {
     /// Copy a shared project onto this computer.
     pub fn clone_from(url: &str, root: &Path, creds: Option<&Credentials>) -> Result<Self> {
         allow_shared_folders();
+        check_address(url.trim())?;
         if root.exists() && fs::read_dir(root)?.next().is_some() {
             return msg("That folder is not empty. Choose a new or empty folder.");
         }
@@ -49,6 +50,7 @@ impl Project {
     }
 
     fn clone_into(url: &str, root: &Path, creds: Option<&Credentials>) -> Result<Self> {
+        create_private_dir(root)?;
         let mut fetch = FetchOptions::new();
         fetch.remote_callbacks(callbacks(creds));
         let mut no_checkout = CheckoutBuilder::new();
@@ -56,6 +58,8 @@ impl Project {
         let repo = RepoBuilder::new()
             .fetch_options(fetch)
             .with_checkout(no_checkout)
+            // Fetch properly from folders too, rather than copying their files.
+            .clone_local(CloneLocal::None)
             .clone(url, root)?;
         {
             // Look at what arrived before writing any of it to disk.
@@ -64,8 +68,7 @@ impl Project {
             };
             let theirs = theirs.peel_to_commit()?;
             let files = merge::list(&theirs.tree()?)?;
-            check_format(&project_info(&repo, &files)?)?;
-            merge::check_sources(&repo, &Files::new(), &files)?;
+            check_project(&repo, &files)?;
             repo.reference(BRANCH, theirs.id(), true, "clone")?;
             repo.set_head(BRANCH)?;
             repo.checkout_head(Some(CheckoutBuilder::new().force()))?;
@@ -81,6 +84,7 @@ impl Project {
         if target.is_empty() {
             return msg("Enter a repository address or a shared folder.");
         }
+        check_address(target)?;
         let folder = Path::new(target);
         if folder.is_dir() && Repository::open_bare(folder).is_err() {
             if fs::read_dir(folder)?.next().is_some() {
@@ -91,7 +95,8 @@ impl Project {
                 RepositoryInitOptions::new()
                     .bare(true)
                     .initial_head("main")?
-                    .mode(RepositoryInitMode::SHARED_GROUP),
+                    // Colleagues share a group; nobody else gets to read it.
+                    .mode(RepositoryInitMode::from_bits_retain(0o2770)),
             )?;
         } else if folder.is_absolute() && !folder.exists() {
             return msg("That folder doesn't exist.");
@@ -126,10 +131,18 @@ impl Project {
     ) -> Result<SyncOutcome> {
         allow_shared_folders();
         self.require_me()?;
-        if self.remote_url().is_none() {
+        let Some(address) = self.remote_url() else {
             return msg("Choose where to share this project first.");
+        };
+        // The project folder may have been set up by another program.
+        check_address(&address)?;
+        if self.repo.find_remote("origin")?.pushurl_bytes().is_some() {
+            return msg("This project is set to send to a different place than it receives from. Choose the shared location again.");
         }
         self.commit_outside_edits()?;
+        // Never send what colleagues' copies would refuse.
+        let head = self.repo.find_reference(BRANCH)?.peel_to_commit()?;
+        check_project(&self.repo, &merge::list(&head.tree()?)?)?;
 
         let (mut received, mut sent) = (0, 0);
         let mut notices = Vec::new();
@@ -172,23 +185,25 @@ impl Project {
     ) -> Result<Integrated> {
         let repo = &self.repo;
         let their_files = merge::list(&theirs.tree()?)?;
-        let info = project_info(repo, &their_files)?;
-        check_format(&info)?;
-        if info.id != self.info()?.id {
+        let (info, our_info) = (check_project(repo, &their_files)?, self.info()?);
+        if info.id != our_info.id {
             return msg("That location holds a different Strand project.");
+        }
+        if !same_settings(&info, &our_info) {
+            return msg("Someone changed whether original PDFs are shared. That can't be changed after a project is created.");
         }
         let Ok(base) = repo.merge_base(ours.id(), theirs.id()) else {
             return msg("That location holds an unrelated copy of this project.");
         };
         let base_files = merge::list(&repo.find_commit(base)?.tree()?)?;
-        merge::check_sources(repo, &base_files, &their_files)?;
+        let our_files = merge::list(&ours.tree()?)?;
+        check_frozen(&base_files, &our_files, &their_files)?;
 
         if fast_forward {
             self.move_to(theirs)?;
             return Ok(Integrated::Done(Vec::new()));
         }
 
-        let our_files = merge::list(&ours.tree()?)?;
         let merged = merge::merge(repo, &base_files, &our_files, &their_files, resolutions, |p| {
             self.last_author(theirs, base, p).unwrap_or_else(|| "A colleague".into())
         })?;
@@ -291,13 +306,6 @@ pub(crate) const MERGE_MESSAGE: &str = "Combined work with colleagues";
 enum Integrated {
     Done(Vec<String>),
     Conflicts(Vec<Conflict>),
-}
-
-fn project_info(repo: &Repository, files: &Files) -> Result<ProjectInfo> {
-    match files.get("project.json") {
-        Some(id) => merge::parse(repo, "project.json", *id),
-        None => msg("There is no Strand project at that location."),
-    }
 }
 
 fn write_tree(repo: &Repository, files: &Files) -> Result<git2::Oid> {
