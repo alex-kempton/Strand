@@ -11,6 +11,7 @@ codes/<id>.json                           name, definition, colour, parent
 codings/<source>/<coder>/<id>.json        one coded passage: code, start, end, quote
 memos/<id>/memo.json                      title, who started it and when
 memos/<id>/text.md                        the memo itself, editable by everyone
+readings/<source>/<coder>/<id>.json       what someone made of a passage; never edited
 .strand/                                  this computer only, including original files
 ```
 

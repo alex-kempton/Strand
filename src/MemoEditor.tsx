@@ -10,8 +10,8 @@ import {
   WidgetType,
   type DecorationSet,
 } from "@codemirror/view";
-import { useEffect, useRef } from "react";
-import { describe, findLinks, writeLink, type Link, type Names, type Target } from "./links";
+import { useEffect, useRef, type RefObject } from "react";
+import { describe, findLinks, insertBlock, writeLink, type Link, type Names, type Target } from "./links";
 
 type Open = (target: Target) => void;
 
@@ -136,14 +136,20 @@ function suggest(context: CompletionContext, names: Names): CompletionResult | n
   };
 }
 
+/** Puts a quote where the user is writing. */
+export type Insert = (block: string, focus: boolean) => void;
+
 export function MemoEditor(props: {
+  insert: RefObject<Insert | null>;
   text: string;
   names: Names;
   onChange: (text: string) => void;
   onBlur: () => void;
   onOpen: Open;
 }) {
+  const { insert } = props;
   const box = useRef<HTMLDivElement>(null);
+  const visited = useRef(false);
   const view = useRef<EditorView>(null);
   const linking = useRef(new Compartment());
   const latest = useRef(props);
@@ -175,13 +181,32 @@ export function MemoEditor(props: {
             const text = u.state.doc.toString();
             if (u.docChanged && text !== latest.current.text) latest.current.onChange(text);
           }),
-          EditorView.domEventHandlers({ blur: () => latest.current.onBlur() }),
+          EditorView.domEventHandlers({
+            focus: () => void (visited.current = true),
+            blur: () => latest.current.onBlur(),
+          }),
         ],
       }),
     });
     view.current = editor;
-    return () => editor.destroy();
-  }, []);
+    insert.current = (block, focus) => {
+      const text = editor.state.doc.toString();
+      // Nobody has placed the cursor yet, so continue at the end.
+      const at = visited.current ? editor.state.selection.main.head : text.length;
+      const put = insertBlock(text, at, block);
+      visited.current = true;
+      editor.dispatch({
+        changes: { from: put.from, insert: put.insert },
+        selection: { anchor: put.cursor },
+        effects: EditorView.scrollIntoView(put.cursor, { y: "center" }),
+      });
+      if (focus) editor.focus();
+    };
+    return () => {
+      insert.current = null;
+      editor.destroy();
+    };
+  }, [insert]);
 
   // Changes from elsewhere, such as a sync: replace only what differs, so the
   // cursor stays where it was.

@@ -5,6 +5,7 @@ import { CodeView } from "./CodeView";
 import { TEXT_FILES } from "./files";
 import { Importer } from "./Importer";
 import type { Target } from "./links";
+import type { Insert } from "./MemoEditor";
 import { MemoView } from "./MemoView";
 import { Reader } from "./Reader";
 import { SyncDialog } from "./SyncDialog";
@@ -12,7 +13,8 @@ import { Dialog, when } from "./ui";
 import { Join, Welcome } from "./Welcome";
 
 export type View =
-  | { kind: "source"; id: string; at?: number }
+  // `memo` is open beside it; `visit` makes every jump count, even to the same place.
+  | { kind: "source"; id: string; at?: number; visit?: number; memo?: string }
   | { kind: "code"; id: string }
   | { kind: "memo"; id: string }
   | { kind: "import"; file: File }
@@ -52,19 +54,41 @@ export function App() {
   // Set by an open memo: saves what has been typed so far.
   const flush = useRef<(() => Promise<void>) | null>(null);
 
+  // Set by an open memo: puts a quote where the user is writing.
+  const insert = useRef<Insert | null>(null);
+
   /** Show something, and on narrow screens get the list out of the way. */
   const go = (next: View) => {
     setView(next);
-    if (window.innerWidth <= 1000) setListOpen(false);
+    const beside = next?.kind === "source" && next.memo !== undefined;
+    if (window.innerWidth <= (beside ? 1300 : 1000)) setListOpen(false);
   };
 
-  const follow = (target: Target) =>
-    go(
-      target.kind === "passage"
-        ? { kind: "source", id: target.id, at: target.start }
-        : { kind: target.kind, id: target.id },
-    );
-  const openMemo = (id: string) => go({ kind: "memo", id });
+  // A memo open beside a source stays there until it is closed.
+  const beside = view?.kind === "source" ? view.memo : undefined;
+  const openSource = (id: string, at?: number, memo = beside) =>
+    go({ kind: "source", id, at, visit: Date.now(), memo });
+  const openMemo = (id: string) =>
+    go(view?.kind === "source" && view.memo ? { ...view, memo: id } : { kind: "memo", id });
+  const openBeside = (id: string) =>
+    go(view?.kind === "source" ? { ...view, memo: id } : { kind: "memo", id });
+  /** From a memo, sources open beside it. */
+  const follow = (from: string) => (target: Target) => {
+    if (target.kind === "passage") openSource(target.id, target.start, from);
+    else if (target.kind === "source") openSource(target.id, undefined, from);
+    else if (target.kind === "memo") openMemo(target.id);
+    else go({ kind: "code", id: target.id });
+  };
+  const addMemo = async (open: (id: string) => void) => {
+    const added = await run(async () => {
+      await flush.current?.();
+      return api.addMemo("Untitled memo", "");
+    });
+    if (added) {
+      setSnap(added[1]);
+      open(added[0]);
+    }
+  };
 
   const alert = error && (
     <div className="alert" role="alert">
@@ -87,8 +111,11 @@ export function App() {
   // Ignore a view whose item has gone (for example after a sync).
   const source = view?.kind === "source" && snap.sources.find((s) => s.id === view.id);
   const code = view?.kind === "code" && snap.codes.find((c) => c.id === view.id);
-  const memo = view?.kind === "memo" && snap.memos.find((m) => m.id === view.id);
+  const memoId = view?.kind === "memo" ? view.id : beside;
+  const memo = memoId !== undefined && snap.memos.find((m) => m.id === memoId);
+  const split = Boolean(source && memo);
   const codings = coder ? snap.codings.filter((c) => c.coder === coder) : snap.codings;
+  const readings = coder ? snap.readings.filter((r) => r.coder === coder) : snap.readings;
 
   if (view?.kind === "import") {
     return (
@@ -121,7 +148,7 @@ export function App() {
         </button>
         <strong className="project-name">{snap.project.name}</strong>
         <label>
-          Coding by{" "}
+          Work by{" "}
           <select value={coder} onChange={(e) => setCoder(e.target.value)}>
             <option value="">everyone</option>
             {snap.coders.map((c) => (
@@ -181,7 +208,7 @@ export function App() {
               <li key={s.id}>
                 <button
                   aria-current={source && source.id === s.id ? "true" : undefined}
-                  onClick={() => go({ kind: "source", id: s.id })}
+                  onClick={() => openSource(s.id)}
                 >
                   <span className="label">{s.title}</span>
                   <span className="tally">{codings.filter((c) => c.source === s.id).length}</span>
@@ -208,16 +235,7 @@ export function App() {
               className="plus"
               title="Add a memo"
               aria-label="Add a memo"
-              onClick={async () => {
-                const added = await run(async () => {
-                  await flush.current?.();
-                  return api.addMemo("Untitled memo", "");
-                });
-                if (added) {
-                  setSnap(added[1]);
-                  go({ kind: "memo", id: added[0] });
-                }
-              }}
+              onClick={() => addMemo(openMemo)}
             >
               +
             </button>
@@ -227,7 +245,7 @@ export function App() {
               <li key={m.id}>
                 <button
                   aria-current={memo && memo.id === m.id ? "true" : undefined}
-                  onClick={() => go({ kind: "memo", id: m.id })}
+                  onClick={() => openMemo(m.id)}
                 >
                   <span className="label">{m.title}</span>
                 </button>
@@ -238,19 +256,61 @@ export function App() {
         </section>
       </nav>
 
-      <main>
-        {source ? (
-          <Reader
-            key={source.id}
-            source={source}
-            at={view?.kind === "source" ? view.at : undefined}
-            snap={snap}
-            codings={codings.filter((c) => c.source === source.id)}
-            run={run}
-            onSnap={setSnap}
-            onOpenMemo={openMemo}
-          />
-        ) : code ? (
+      <main className={split ? "split" : undefined}>
+        {source && (
+          <div className="pane" key="source">
+            <div className="pane-head">
+              {split ? (
+                <button
+                  id="close-source"
+                  onClick={() => memo && setView({ kind: "memo", id: memo.id })}
+                >
+                  Close source
+                </button>
+              ) : (
+                <select
+                  id="write-beside"
+                  aria-label="Write alongside this source"
+                  value=""
+                  onChange={(e) =>
+                    e.target.value === "new" ? void addMemo(openBeside) : openBeside(e.target.value)
+                  }
+                >
+                  <option value="" disabled>
+                    Write alongside…
+                  </option>
+                  <option value="new">New memo</option>
+                  {snap.memos.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            <Reader
+              key={source.id}
+              source={source}
+              at={view?.kind === "source" ? view.at : undefined}
+              visit={view?.kind === "source" ? view.visit : undefined}
+              snap={snap}
+              codings={codings.filter((c) => c.source === source.id)}
+              readings={readings.filter((r) => r.source === source.id)}
+              run={run}
+              quoteBeside={
+                split
+                  ? async (block, focus) => {
+                      insert.current?.(block, focus);
+                      await flush.current?.();
+                    }
+                  : undefined
+              }
+              onSnap={setSnap}
+              onOpenMemo={openBeside}
+            />
+          </div>
+        )}
+        {code && (
           <CodeView
             key={code.id}
             code={code}
@@ -259,21 +319,36 @@ export function App() {
             run={run}
             onSnap={setSnap}
             onDeleted={() => setView(null)}
-            onOpen={(id, at) => setView({ kind: "source", id, at })}
+            onOpen={(id, at) => openSource(id, at)}
             onOpenMemo={openMemo}
           />
-        ) : memo ? (
-          <MemoView
-            key={memo.id}
-            memo={memo}
-            snap={snap}
-            run={run}
-            flush={flush}
-            onSnap={setSnap}
-            onDeleted={() => setView(null)}
-            onOpen={follow}
-          />
-        ) : (
+        )}
+        {memo && (
+          <div className="pane" key="memo">
+            {split && (
+              <div className="pane-head">
+                <button
+                  id="close-memo"
+                  onClick={() => source && setView({ kind: "source", id: source.id })}
+                >
+                  Close memo
+                </button>
+              </div>
+            )}
+            <MemoView
+              key={memo.id}
+              memo={memo}
+              snap={snap}
+              run={run}
+              flush={flush}
+              insert={insert}
+              onSnap={setSnap}
+              onDeleted={() => setView(source ? { kind: "source", id: source.id } : null)}
+              onOpen={follow(memo.id)}
+            />
+          </div>
+        )}
+        {!source && !code && !memo && (
           <p className="empty">Choose a source to read, a code to see what it gathers, or a memo to write in.</p>
         )}
       </main>

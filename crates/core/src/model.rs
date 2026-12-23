@@ -84,6 +84,26 @@ pub struct Coding {
     pub coder: Uuid,
 }
 
+/// `readings/<source>/<coder>/<id>.json`. What someone made of a passage at one
+/// moment. Never edited: reading it again adds another beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadingFile {
+    pub id: Uuid,
+    pub start: usize,
+    pub end: usize,
+    pub quote: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reading {
+    #[serde(flatten)]
+    pub file: ReadingFile,
+    pub source: Uuid,
+    pub coder: Uuid,
+}
+
 /// Everything the UI needs except the source texts themselves.
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
@@ -95,6 +115,8 @@ pub struct Snapshot {
     pub codes: Vec<Code>,
     pub codings: Vec<Coding>,
     pub memos: Vec<Memo>,
+    /// Oldest first.
+    pub readings: Vec<Reading>,
     pub remote: Option<String>,
     /// Changes recorded here that have not been shared yet.
     pub unsynced: usize,

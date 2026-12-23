@@ -33,6 +33,7 @@ pub(crate) enum Kind {
     MemoInfo(Uuid),
     MemoText(Uuid),
     Coding { source: Uuid, coder: Uuid, id: Uuid },
+    Reading { source: Uuid, coder: Uuid, id: Uuid },
 }
 
 /// Recognise a path, or `None` if it has no place in a project.
@@ -55,6 +56,9 @@ pub(crate) fn kind(path: &str) -> Option<Kind> {
         ["memos", dir, "text.md"] => Kind::MemoText(id(dir)?),
         ["codings", source, coder, file] => {
             Kind::Coding { source: id(source)?, coder: id(coder)?, id: json(file)? }
+        }
+        ["readings", source, coder, file] => {
+            Kind::Reading { source: id(source)?, coder: id(coder)?, id: json(file)? }
         }
         _ => return None,
     })
@@ -130,7 +134,7 @@ pub(crate) fn check_project(repo: &Repository, files: &Files) -> Result<ProjectI
                 String::from_utf8(read(repo, path, *blob, MAX_TEXT)?).is_ok()
                     && files.contains_key(&format!("memos/{id}/memo.json"))
             }
-            Some(Kind::Note | Kind::Project | Kind::Coding { .. }) => true,
+            Some(Kind::Note | Kind::Project | Kind::Coding { .. } | Kind::Reading { .. }) => true,
         };
         if !ok {
             return damaged(path);
@@ -142,13 +146,26 @@ pub(crate) fn check_project(repo: &Repository, files: &Files) -> Result<ProjectI
         return damaged("codes");
     }
     for (path, blob) in files {
-        let Some(Kind::Coding { source, coder, id }) = kind(path) else { continue };
-        let coding: CodingFile = json(repo, path, *blob)?;
-        let quoted = texts.get(&source).and_then(|t| t.get(coding.start..coding.end));
-        let ok = coding.id == id
-            && files.contains_key(&format!("coders/{coder}.json"))
-            && codes.contains_key(&coding.code)
-            && quoted.is_some_and(|q| !q.is_empty() && q.iter().copied().eq(coding.quote.chars()));
+        let is_quote = |source: Uuid, start: usize, end: usize, quote: &str| {
+            let quoted = texts.get(&source).and_then(|t| t.get(start..end));
+            quoted.is_some_and(|q| !q.is_empty() && q.iter().copied().eq(quote.chars()))
+        };
+        let ok = match kind(path) {
+            Some(Kind::Coding { source, coder, id }) => {
+                let coding: CodingFile = json(repo, path, *blob)?;
+                coding.id == id
+                    && files.contains_key(&format!("coders/{coder}.json"))
+                    && codes.contains_key(&coding.code)
+                    && is_quote(source, coding.start, coding.end, &coding.quote)
+            }
+            Some(Kind::Reading { source, coder, id }) => {
+                let reading: ReadingFile = json(repo, path, *blob)?;
+                reading.id == id
+                    && files.contains_key(&format!("coders/{coder}.json"))
+                    && is_quote(source, reading.start, reading.end, &reading.quote)
+            }
+            _ => continue,
+        };
         if !ok {
             return damaged(path);
         }

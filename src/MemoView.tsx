@@ -3,12 +3,14 @@ import { HistoryList, type Run } from "./App";
 import { api, type HistoryEntry, type Memo, type Snapshot } from "./api";
 import { readFile, TEXT_FILES } from "./files";
 import { mentionedIn, type Target } from "./links";
-import { MemoEditor } from "./MemoEditor";
+import { MemoEditor, type Insert } from "./MemoEditor";
 import { MentionedIn } from "./MentionedIn";
 import { Dialog, when } from "./ui";
 
 /** Files end with a newline, which would look like an empty line here. */
 const shown = (text: string) => text.replace(/\n$/, "");
+/** The same text, apart from that newline? Then leave what is typed alone. */
+const same = (typed: string, stored: string) => typed === stored || `${typed}\n` === stored;
 
 /**
  * Memos save themselves: shortly after typing stops, and before anything else
@@ -19,6 +21,7 @@ export function MemoView(props: {
   snap: Snapshot;
   run: Run;
   flush: RefObject<(() => Promise<void>) | null>;
+  insert: RefObject<Insert | null>;
   onSnap: (snap: Snapshot) => void;
   onDeleted: () => void;
   onOpen: (target: Target) => void;
@@ -48,7 +51,7 @@ export function MemoView(props: {
       if (!next || !stored) return;
       if (now.current.text === mine.text) {
         // Nothing typed meanwhile, so show what was stored: a sync may have added to it.
-        now.current.text = shown(stored.text);
+        if (!same(mine.text, stored.text)) now.current.text = shown(stored.text);
         setText(now.current.text);
         base.current = { title: stored.title, text: now.current.text };
         setSaved(true);
@@ -72,7 +75,7 @@ export function MemoView(props: {
   useEffect(() => {
     const { title: t, text: x } = now.current;
     if (t !== base.current.title || x !== base.current.text) return;
-    now.current = { title: memo.title, text: shown(memo.text) };
+    now.current = { title: memo.title, text: same(x, memo.text) ? x : shown(memo.text) };
     base.current = { ...now.current };
     setTitle(memo.title);
     setText(now.current.text);
@@ -106,6 +109,7 @@ export function MemoView(props: {
         {when(memo.created_at)}. Everyone in the project can read and edit it.
       </p>
       <MemoEditor
+        insert={props.insert}
         text={text}
         names={snap}
         onChange={(text) => edit({ text })}

@@ -156,6 +156,21 @@ fn damaged_or_mislabelled_data_is_refused() {
 }
 
 #[test]
+fn misquoted_or_anonymous_readings_are_refused() {
+    for (quote, known) in [("never sad", true), ("never felt", false)] {
+        let s = scene();
+        let id = Uuid::new_v4();
+        let me = if known { s.ana.snapshot().unwrap().me.unwrap() } else { Uuid::new_v4() };
+        let path = format!("readings/{}/{me}/{id}.json", s.source.id);
+        let end = 2 + quote.len();
+        let file = format!(
+            r#"{{"id":"{id}","start":2,"end":{end},"quote":"{quote}","text":"x","created_at":""}}"#
+        );
+        s.assert_refused(&[(&path, &file)]);
+    }
+}
+
+#[test]
 fn half_a_memo_is_refused() {
     let id = Uuid::new_v4();
     scene().assert_refused(&[(&format!("memos/{id}/text.md"), "x")]);

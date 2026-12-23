@@ -179,6 +179,15 @@ class Person {
     await this.click("#memo-text");
     await this.press(text);
   }
+  /** Whether something can be seen, rather than being covered or scrolled away. */
+  visible(css) {
+    return this.run(
+      `const e = document.querySelector(arguments[0]), r = e.getClientRects()[0];
+       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+       return e.contains(top);`,
+      css,
+    );
+  }
   async sync() {
     await this.click("#sync");
     await this.find("dialog h2", "Synced");
@@ -402,13 +411,61 @@ try {
   await ana.open(".memos button", "What is trust?");
   await ana.find(".chip.code", "Closed doors");
 
+  // The source opens beside the memo, and quotes land where she is writing.
+  await ana.click(".chip.passage", "Interview 1, p. 2");
+  await ana.find("main.split .text", "I started to trust her");
+  await ana.write("\uE007\uE007Being heard comes first.\uE007");
+  // An empty line just started survives saving by itself.
+  await ana.find(".memo-view [role=status]", "Saving");
+  await ana.find(".memo-view [role=status]", "Saved");
+  await ana.press("Then trust follows.");
+  await ana.select("could ask questions");
+  await ana.click(".picker .switch", "Quote beside");
+  await ana.find(".quote-line", "could ask questions");
+  await ana.press("But is asking the same as trusting?");
+  await ana.find("mark.quoted", "could ask questions");
+  assert.match(
+    written(ana),
+    /first\.\nThen trust follows\.\n\n> could ask questions\n> \[Interview 1, p\. 2\]\(strand:passage\/\S+\)\n\n/,
+  );
+
+  // She reads a passage, returns to it, and both readings stay.
+  await ana.select("should not depend on luck");
+  await ana.click(".write-reading");
+  await ana.type("#reading", "She is asking for a rule.");
+  await ana.click("#add-reading");
+  await ana.find(".readings li", "She is asking for a rule.");
+  await ana.click(".close-details");
+  await ana.click("mark.read", "should not depend on luck");
+  await ana.type("#reading", "Or perhaps she is thanking that one nurse.");
+  await ana.click("#add-reading");
+  await ana.find(".readings li:nth-child(2)", "thanking");
+  assert(await ana.visible(".text .focus"), "Ana can see the passage she is reading");
+  await ana.shot("18-beside");
+  await ana.click("#close-memo");
+  await ana.find("main:not(.split) .readings li:nth-child(2)", "thanking");
+  await ana.shot("19-readings");
+
   // Ben sees the quote and the link too, by touch-sized screen.
   await ana.sync();
   await ben.sync();
   await ben.find(".chip.code", "Closed doors");
   await ben.shot("17-memo-narrow");
   await ben.click(".chip.passage");
-  await ben.find("mark.quoted", "one nurse who listened");
+  await ben.find("main.split mark.quoted", "one nurse who listened");
+
+  // His own reading joins hers.
+  await ben.click(".close-details");
+  await ben.click("mark.read", "should not depend on luck");
+  await ben.find(".readings li", "She is asking for a rule.");
+  await ben.type("#reading", "I hear anger here.");
+  await ben.click("#add-reading");
+  await ben.find(".readings li:nth-child(3)", "Ben");
+  assert(await ben.visible(".text .focus"), "Ben can see the passage he is reading");
+  await ben.shot("20-beside-narrow");
+  await ben.sync();
+  await ana.sync();
+  await ana.find(".readings li:nth-child(3)", "I hear anger here.");
 
   // The original files stayed with Ana.
   const originals = readdirSync(join(dir, "ana-project/.strand/originals")).map((f) => f.slice(-4));

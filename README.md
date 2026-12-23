@@ -5,9 +5,15 @@ An app for Mac, Linux and iPad for coding qualitative texts together. *Strand is
 - **Add sources** from PDFs or text files: you check and anonymise the text, then freeze it.
 - **Code** passages, and see everything gathered under a code.
 - **Write memos** about your thinking. They stay editable, and every version is kept. Type `[[` to link to a code, source or memo, and quote passages without having to code them.
+- **Interpret with the source beside you.** Quotes land where you are writing, and
+  lead back to their place in the source.
+- **Return to a passage.** Write down what it says to you, and add a new reading
+  when you see it differently. Earlier readings, and your colleagues', stay beside it.
 - **Sync** through any git server or a shared folder, without needing to know git.
   Each person's coding is kept separately. If two people change the same thing
   about a code, Strand asks which version to keep and records the answer.
+
+![A source and an interpretation side by side, with earlier readings of a passage](docs/interpreting.png)
 
 ![Two people's overlapping codes on one interview](docs/5-overlap.png)
 

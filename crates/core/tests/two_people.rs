@@ -71,7 +71,7 @@ fn code(p: &Project, id: Uuid) -> Code {
 /// Everything both people should agree on.
 fn shared_view(p: &Project) -> String {
     let s = p.snapshot().unwrap();
-    serde_json::to_string(&(s.project, s.coders, s.sources, s.codes, s.codings, s.memos)).unwrap()
+    serde_json::to_string(&(s.project, s.coders, s.sources, s.codes, s.codings, s.memos, s.readings)).unwrap()
 }
 
 fn assert_converged(t: &Team) {
@@ -427,6 +427,34 @@ fn one_spell_of_writing_is_one_history_entry() {
     sync(&t.ana);
     sync(&t.ben);
     assert_converged(&t);
+}
+
+#[test]
+fn readings_of_one_passage_stand_side_by_side() {
+    let t = team();
+    let id = t.source.id;
+    let read = |p: &Project, text| p.add_reading(id, 8, 17, "felt safe", text).unwrap();
+    let first = read(&t.ana, "Safety is a feeling.");
+    let again = read(&t.ana, "Or something others give you?\r\nPerhaps.");
+    read(&t.ben, "She speaks in the past tense.");
+    sync(&t.ana);
+    assert!(sync(&t.ben).is_empty());
+    sync(&t.ana);
+    assert_converged(&t);
+    let readings = t.ana.snapshot().unwrap().readings;
+    assert_eq!(readings.len(), 3);
+    assert_eq!(readings[0], first);
+    assert_eq!(again.file.text, "Or something others give you?\nPerhaps.");
+
+    assert!(t.ben.remove_reading(id, first.file.id).is_err());
+    t.ana.remove_reading(id, first.file.id).unwrap();
+    sync(&t.ana);
+    sync(&t.ben);
+    assert_converged(&t);
+    assert_eq!(t.ben.snapshot().unwrap().readings.len(), 2);
+
+    assert!(t.ana.add_reading(id, 8, 17, "felt sad!", "x").is_err());
+    assert!(t.ana.add_reading(id, 8, 17, "felt safe", " \n").is_err());
 }
 
 #[test]

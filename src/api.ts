@@ -30,6 +30,17 @@ export interface Coding {
   quote: string;
   created_at: string;
 }
+/** What someone made of a passage at one moment. */
+export interface Reading {
+  id: string;
+  source: string;
+  coder: string;
+  start: number;
+  end: number;
+  quote: string;
+  text: string;
+  created_at: string;
+}
 export interface Memo {
   id: string;
   title: string;
@@ -46,6 +57,7 @@ export interface Snapshot {
   codes: Code[];
   codings: Coding[];
   memos: Memo[];
+  readings: Reading[];
   remote: string | null;
   unsynced: number;
 }
@@ -114,6 +126,10 @@ export const api = {
     invoke<Snapshot>("add_coding", { source, code, start, end, quote }),
   removeCoding: (source: string, id: string) =>
     invoke<Snapshot>("remove_coding", { source, id }),
+  addReading: (source: string, start: number, end: number, quote: string, text: string) =>
+    invoke<Snapshot>("add_reading", { source, start, end, quote, text }),
+  removeReading: (source: string, id: string) =>
+    invoke<Snapshot>("remove_reading", { source, id }),
   addMemo: (title: string, text: string) => invoke<[string, Snapshot]>("add_memo", { title, text }),
   updateMemo: (id: string, title: string, text: string, before: string) =>
     invoke<Snapshot>("update_memo", { id, title, text, before }),

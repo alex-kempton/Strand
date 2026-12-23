@@ -262,6 +262,27 @@ fn remove_coding(app: Shared, source: Uuid, id: Uuid) -> Reply<Snapshot> {
 }
 
 #[tauri::command(async)]
+fn add_reading(
+    app: Shared,
+    source: Uuid,
+    start: usize,
+    end: usize,
+    quote: String,
+    text: String,
+) -> Reply<Snapshot> {
+    let app = lock(&app);
+    app.project()?.add_reading(source, start, end, &quote, &text)?;
+    Ok(app.project()?.snapshot()?)
+}
+
+#[tauri::command(async)]
+fn remove_reading(app: Shared, source: Uuid, id: Uuid) -> Reply<Snapshot> {
+    let app = lock(&app);
+    app.project()?.remove_reading(source, id)?;
+    Ok(app.project()?.snapshot()?)
+}
+
+#[tauri::command(async)]
 fn add_memo(app: Shared, title: String, text: String) -> Reply<(Uuid, Snapshot)> {
     let app = lock(&app);
     let memo = app.project()?.add_memo(&title, &text)?;
@@ -341,6 +362,8 @@ pub fn run() {
             delete_code,
             add_coding,
             remove_coding,
+            add_reading,
+            remove_reading,
             add_memo,
             update_memo,
             delete_memo,

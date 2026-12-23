@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Memo, Source } from "./api";
-import { addQuote, describe as describeTarget, findLinks, mentionedIn, quotedPassages, withoutLinks, writeLink } from "./links";
+import { addBlock, describe as describeTarget, findLinks, insertBlock, mentionedIn, quoteBlock, quotedPassages, withoutLinks, writeLink } from "./links";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -20,7 +20,7 @@ test("only links to things in the project count", () => {
 });
 
 test("a quote is added as a block with a link back", () => {
-  const text = addQuote("Idea\n", "two\nlines", source, 45, 54);
+  const text = addBlock("Idea\n", quoteBlock("two\nlines", source, 45, 54));
   expect(text).toBe(`Idea\n\n> two\n> lines\n> [Interview (1), p. 2](strand:passage/${A}/45-54)\n\n`);
   expect(quotedPassages([memo(text)], source)).toMatchObject([{ start: 45, end: 54 }]);
   expect(mentionedIn([memo(text)], "source", A)).toHaveLength(1);
@@ -32,4 +32,19 @@ test("links to missing things, or outside the text, are recognised", () => {
   expect(describeTarget({ kind: "code", id: A }, names)).toBeNull();
   expect(describeTarget({ kind: "passage", id: A, start: 90, end: 101 }, names)).toBeNull();
   expect(describeTarget({ kind: "passage", id: A, start: 3, end: 5 }, names)?.label).toBe("Interview [1], p. 1");
+});
+
+test("a quote lands after the paragraph being written, and writing continues below it", () => {
+  const put = (text: string) => {
+    const { from, insert, cursor } = insertBlock(text.replace("|", ""), text.indexOf("|"), "> Q");
+    const next = text.replace("|", "").slice(0, from) + insert + text.replace("|", "").slice(from);
+    return `${next.slice(0, cursor)}|${next.slice(cursor)}`;
+  };
+  expect(put("|")).toBe("> Q\n\n|");
+  expect(put("on|e")).toBe("one\n\n> Q\n\n|");
+  expect(put("one\n|")).toBe("one\n\n> Q\n\n|");
+  expect(put("one\n\n|")).toBe("one\n\n> Q\n\n|");
+  expect(put("o|ne\n\ntwo")).toBe("one\n\n> Q\n\n|two");
+  expect(put("o|ne\ntwo")).toBe("one\n\n> Q\n\n|two");
+  expect(put("> a|\n> b\n\ntwo")).toBe("> a\n> b\n\n> Q\n\n|two");
 });

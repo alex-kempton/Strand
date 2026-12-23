@@ -46,6 +46,21 @@ pub(crate) fn to_json(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// To the microsecond, always equally long, so that sorting the text sorts by time.
+fn precisely_now() -> String {
+    let t = time::OffsetDateTime::now_utc();
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}Z",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second(),
+        t.microsecond()
+    )
+}
+
 fn now() -> Result<String> {
     let now = time::OffsetDateTime::now_utc().truncate_to_second();
     now.format(&time::format_description::well_known::Rfc3339)
@@ -145,6 +160,7 @@ impl Project {
             codes,
             codings,
             memos: self.memos()?,
+            readings: self.readings()?,
             remote: self.remote_url(),
             unsynced: self.unsynced()?,
         })
@@ -494,11 +510,7 @@ impl Project {
     ) -> Result<Coding> {
         let me = self.require_me()?;
         let code_info: Code = self.read(&format!("codes/{code}.json"))?;
-        let text = self.source_text(source)?;
-        let actual: String = text.chars().skip(start).take(end.saturating_sub(start)).collect();
-        if actual.trim().is_empty() || actual != quote {
-            return msg("The selection doesn't match the frozen text. Please select it again.");
-        }
+        self.check_quote(source, start, end, quote)?;
         let dir = format!("codings/{source}/{}", me.id);
         let existing: Vec<CodingFile> = self.read_dir_json(&dir)?;
         if existing.iter().any(|c| (c.code, c.start, c.end) == (code, start, end)) {
@@ -509,7 +521,7 @@ impl Project {
             code,
             start,
             end,
-            quote: actual,
+            quote: quote.into(),
             created_at: now()?,
         };
         let path = format!("{dir}/{}.json", file.id);
@@ -543,6 +555,75 @@ impl Project {
                 self.source(source)?.title
             ),
         )
+    }
+
+    fn check_quote(&self, source: Uuid, start: usize, end: usize, quote: &str) -> Result<()> {
+        let text = self.source_text(source)?;
+        let actual: String = text.chars().skip(start).take(end.saturating_sub(start)).collect();
+        if actual.trim().is_empty() || actual != quote {
+            return msg("The selection doesn't match the frozen text. Please select it again.");
+        }
+        Ok(())
+    }
+
+    // ---- readings ------------------------------------------------------
+
+    fn readings(&self) -> Result<Vec<Reading>> {
+        let mut readings = Vec::new();
+        for source in self.subdirs("readings")? {
+            for coder in self.subdirs(&format!("readings/{source}"))? {
+                let files: Vec<ReadingFile> =
+                    self.read_dir_json(&format!("readings/{source}/{coder}"))?;
+                readings.extend(files.into_iter().map(|file| Reading { file, source, coder }));
+            }
+        }
+        readings.sort_by(|a, b| {
+            (&a.file.created_at, a.file.id).cmp(&(&b.file.created_at, b.file.id))
+        });
+        Ok(readings)
+    }
+
+    /// Always a new reading; earlier ones of the same passage stay.
+    pub fn add_reading(
+        &self,
+        source: Uuid,
+        start: usize,
+        end: usize,
+        quote: &str,
+        text: &str,
+    ) -> Result<Reading> {
+        const LONGEST: usize = 100_000;
+        let me = self.require_me()?;
+        self.check_quote(source, start, end, quote)?;
+        let text = required(&plain(text), "a reading")?;
+        if text.len() > LONGEST {
+            return msg("That is too long for a reading. Write it in a memo instead.");
+        }
+        let file = ReadingFile {
+            id: Uuid::new_v4(),
+            start,
+            end,
+            quote: quote.into(),
+            text,
+            created_at: precisely_now(),
+        };
+        let path = format!("readings/{source}/{}/{}.json", me.id, file.id);
+        self.write(&path, &to_json(&file)?)?;
+        let title = self.source(source)?.title;
+        self.commit(&[&path], &format!("Read a passage in \u{201c}{title}\u{201d}"))?;
+        Ok(Reading { file, source, coder: me.id })
+    }
+
+    /// Remove one of your own readings. Other people's can't be removed.
+    pub fn remove_reading(&self, source: Uuid, id: Uuid) -> Result<()> {
+        let me = self.require_me()?;
+        let path = format!("readings/{source}/{}/{id}.json", me.id);
+        if !self.root.join(&path).exists() {
+            return msg("You can only remove your own readings.");
+        }
+        fs::remove_file(self.root.join(&path))?;
+        let title = self.source(source)?.title;
+        self.commit(&[&path], &format!("Removed a reading of a passage in \u{201c}{title}\u{201d}"))
     }
 
     // ---- files and commits ----------------------------------------------

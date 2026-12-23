@@ -55,9 +55,8 @@ export function placeName(source: Source, start: number): string {
   return `${source.title}, p. ${source.pages.filter((p) => p <= start).length}`;
 }
 
-/** Add a passage to the end of a memo, with a link back to it. */
-export function addQuote(
-  memo: string,
+/** A passage as a block of its own, with a link back to it. */
+export function quoteBlock(
   quote: string,
   source: Source,
   start: number,
@@ -65,8 +64,35 @@ export function addQuote(
 ): string {
   const lines = quote.split("\n").map((line) => `> ${line}`.trimEnd());
   const link = writeLink(placeName(source, start), { kind: "passage", id: source.id, start, end });
+  return `${lines.join("\n")}\n> ${link}`;
+}
+
+/** Add a block to the end of a memo. */
+export function addBlock(memo: string, block: string): string {
   const before = memo.trimEnd();
-  return `${before}${before ? "\n\n" : ""}${lines.join("\n")}\n> ${link}\n\n`;
+  return `${before}${before ? "\n\n" : ""}${block}\n\n`;
+}
+
+/**
+ * How to put a block after the paragraph or quote around `at`, with an empty
+ * line on either side. `cursor` is where to continue writing.
+ */
+export function insertBlock(text: string, at: number, block: string) {
+  const lineEnd = (from: number) => {
+    const end = text.indexOf("\n", from);
+    return end < 0 ? text.length : end;
+  };
+  let from = lineEnd(at);
+  // Never in the middle of another quote.
+  if (text[text.lastIndexOf("\n", at - 1) + 1] === ">") {
+    while (text[from + 1] === ">") from = lineEnd(from + 1);
+  }
+  const before = text.slice(0, from);
+  const after = text.slice(from);
+  const lead = !before || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+  const tail = after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
+  const insert = lead + block + tail;
+  return { from, insert, cursor: from + lead.length + block.length + 2 };
 }
 
 export type Names = Pick<Snapshot, "codes" | "sources" | "memos">;

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Run } from "./App";
-import { api, asFailure, type Coding, type Memo, type Snapshot, type Source } from "./api";
+import { api, asFailure, type Coding, type Memo, type Reading, type Snapshot, type Source } from "./api";
 import { flatten, nextColour } from "./CodeTree";
-import { addQuote, mentionedIn, quotedPassages, type Quoted } from "./links";
+import { addBlock, mentionedIn, quoteBlock, quotedPassages, type Quoted } from "./links";
 import { MentionedIn } from "./MentionedIn";
+import { Readings, type Passage } from "./Readings";
 import { segments, toCodePoints, toUtf16 } from "./offsets";
 
 /** A selection in UTF-16 units, and where to show the code picker. */
@@ -14,12 +15,21 @@ interface Picked {
   y: number;
 }
 
-/** Something marked in the text: a coding, or a passage quoted in a memo. */
-type Mark = { coding: Coding; quoted?: undefined } | { quoted: Quoted; coding?: undefined };
-const idOf = (m: Mark) => m.coding?.id ?? `${m.quoted!.memo.id}:${m.quoted!.start}-${m.quoted!.end}`;
+/** Something marked in the text: a coding, a reading, or a passage quoted in a memo. */
+type Mark = { id: string; start: number; end: number } & (
+  | { kind: "coding"; coding: Coding }
+  | { kind: "reading" }
+  | { kind: "quoted"; quoted: Quoted }
+);
 
 // The memo last quoted into, offered first next time.
 let lastMemo: string | null = null;
+
+/** The most specific of some overlapping passages. */
+function shortest(marks: Mark[]): { start: number; end: number } | null {
+  const [first] = [...marks].sort((a, b) => a.end - a.start - (b.end - b.start));
+  return first ? { start: first.start, end: first.end } : null;
+}
 
 /** What is selected inside `body`, without surrounding spaces. */
 function selected(body: HTMLElement | null, text: string): Picked | null {
@@ -47,18 +57,24 @@ function selected(body: HTMLElement | null, text: string): Picked | null {
 export function Reader(props: {
   source: Source;
   at?: number;
+  visit?: number;
   snap: Snapshot;
   codings: Coding[];
+  readings: Reading[];
   run: Run;
+  /** Quote straight into the memo open beside this. */
+  quoteBeside?: (block: string, focus: boolean) => Promise<void>;
   onSnap: (snap: Snapshot) => void;
   onOpenMemo: (id: string) => void;
 }) {
-  const { source, snap, codings, run, onSnap } = props;
+  const { source, snap, codings, readings, run, onSnap } = props;
   const [text, setText] = useState<string | null>(null);
   const [damaged, setDamaged] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [picked, setPicked] = useState<Picked | null>(null);
   const [shown, setShown] = useState<string[]>([]);
+  // The passage being read closely, which may not be marked yet.
+  const [focus, setFocus] = useState<{ start: number; end: number } | null>(null);
   const [quotedIn, setQuotedIn] = useState<Memo | null>(null);
   // Selected by touch, waiting for the "Code this" button.
   const [touched, setTouched] = useState<Picked | null>(null);
@@ -79,29 +95,38 @@ export function Reader(props: {
 
   const marks = useMemo<Mark[]>(
     () => [
-      ...codings.map((coding) => ({ coding })),
-      ...quotedPassages(snap.memos, source).map((quoted) => ({ quoted })),
+      ...codings.map((c) => ({ kind: "coding" as const, id: c.id, start: c.start, end: c.end, coding: c })),
+      ...readings.map((r) => ({ kind: "reading" as const, id: r.id, start: r.start, end: r.end })),
+      ...quotedPassages(snap.memos, source).map((q) => ({
+        kind: "quoted" as const,
+        id: `${q.memo.id}:${q.start}-${q.end}`,
+        start: q.start,
+        end: q.end,
+        quoted: q,
+      })),
     ],
-    [codings, snap.memos, source],
+    [codings, readings, snap.memos, source],
   );
 
-  const { pieces, pageAt, startAt } = useMemo(() => {
+  const { pieces, pageAt, startAt, focused } = useMemo(() => {
     const none = new Map<number, number>();
-    if (text === null) return { pieces: [], pageAt: none, startAt: none };
-    const where = marks.map((item) => ({ item, ...(item.coding ?? item.quoted!) }));
-    const at = toUtf16(text, [...source.pages, ...where.flatMap((c) => [c.start, c.end])]);
-    const spans = where.map((c) => ({ start: at.get(c.start)!, end: at.get(c.end)!, item: c.item }));
-    const startAt = new Map(where.map((c) => [at.get(c.start)!, c.start]));
+    if (text === null) return { pieces: [], pageAt: none, startAt: none, focused: null };
+    const at = toUtf16(text, [...source.pages, ...[...marks, ...(focus ? [focus] : [])].flatMap((c) => [c.start, c.end])]);
+    const spans = marks.map((c) => ({ start: at.get(c.start)!, end: at.get(c.end)!, item: c }));
+    const startAt = new Map(marks.map((c) => [at.get(c.start)!, c.start]));
     // Page starts and the current selection are cuts too, without a coding.
     const pageAt = new Map(source.pages.map((p, i) => [at.get(p)!, i + 1]));
     const breaks = [...pageAt.keys()].map((p) => ({ start: p, end: p, item: null }));
+    const focused = focus && { start: at.get(focus.start)!, end: at.get(focus.end)!, item: null };
     const selection = picked ? [{ start: picked.start, end: picked.end, item: null }] : [];
+    if (focused) selection.push(focused);
     return {
       pieces: segments<Mark | null>(text.length, [...spans, ...breaks, ...selection]),
       pageAt,
       startAt,
+      focused,
     };
-  }, [text, marks, source.pages, picked]);
+  }, [text, marks, source.pages, picked, focus]);
 
   const ready = text !== null;
   const marksNow = useRef(marks);
@@ -112,8 +137,15 @@ export function Reader(props: {
     if (!ready || props.at === undefined) return;
     body.current?.querySelector(`[data-at="${props.at}"]`)?.scrollIntoView({ block: "center" });
     // Point out the passage that was asked for.
-    setShown(marksNow.current.filter((m) => (m.coding ?? m.quoted!).start === props.at).map(idOf));
-  }, [ready, props.at]);
+    const here = marksNow.current.filter((m) => m.start === props.at);
+    setShown(here.map((m) => m.id));
+    setFocus(shortest(here));
+  }, [ready, props.at, props.visit]);
+
+  // Opening the details can take room from the text: keep the passage in view.
+  useEffect(() => {
+    if (focus) body.current?.querySelector(".focus")?.scrollIntoView({ block: "nearest" });
+  }, [focus]);
 
   // Touch selections are adjusted with handles, which only this event reports.
   useEffect(() => {
@@ -174,16 +206,37 @@ export function Reader(props: {
     if (next) onSnap(next);
   };
 
+  /** Read the selection closely: show its readings, and room for a new one. */
+  const read = () => {
+    if (!picked) return;
+    const passage = { start: toCodePoints(text, picked.start), end: toCodePoints(text, picked.end) };
+    setShown(marks.filter((m) => m.start === passage.start && m.end === passage.end).map((m) => m.id));
+    setFocus(passage);
+    setPicked(null);
+  };
+
+  /** Quote the selection in the memo beside this. */
+  const quoteHere = async () => {
+    if (!picked || !props.quoteBeside) return;
+    const { start, end } = picked;
+    const block = quoteBlock(
+      text.slice(start, end), source, toCodePoints(text, start), toCodePoints(text, end),
+    );
+    setPicked(null);
+    await props.quoteBeside(block, pointer.current === "mouse");
+  };
+
   /** Quote the selection in a memo, or in a new one with the given title. */
   const quote = async (memo: Memo | { create: string }) => {
     if (!picked) return;
     const { start, end } = picked;
     const [from, to] = [toCodePoints(text, start), toCodePoints(text, end)];
+    const block = quoteBlock(text.slice(start, end), source, from, to);
     const done = await run(async () => {
       if ("create" in memo) {
-        return api.addMemo(memo.create, addQuote("", text.slice(start, end), source, from, to));
+        return api.addMemo(memo.create, addBlock("", block));
       }
-      const added = addQuote(memo.text, text.slice(start, end), source, from, to);
+      const added = addBlock(memo.text, block);
       return [memo.id, await api.updateMemo(memo.id, memo.title, added, memo.text)] as const;
     });
     setPicked(null);
@@ -194,9 +247,14 @@ export function Reader(props: {
     setQuotedIn(next.memos.find((m) => m.id === id) ?? null);
   };
 
-  const chosen = marks.filter((m) => shown.includes(idOf(m)));
-  const details = chosen.flatMap((m) => (m.coding ? [m.coding] : []));
-  const quotes = chosen.flatMap((m) => (m.quoted ? [m.quoted] : []));
+  const chosen = marks.filter((m) => shown.includes(m.id));
+  const details = chosen.flatMap((m) => (m.kind === "coding" ? [m.coding] : []));
+  const quotes = chosen.flatMap((m) => (m.kind === "quoted" ? [m.quoted] : []));
+  const passage: Passage | null =
+    focus && focused ? { ...focus, quote: text.slice(focused.start, focused.end) } : null;
+  const ofPassage = readings.filter(
+    (r) => shown.includes(r.id) || (r.start === focus?.start && r.end === focus.end),
+  );
 
   return (
     <div className="reader">
@@ -214,11 +272,12 @@ export function Reader(props: {
           {pieces.map((piece) => {
             const here = piece.items.filter((c) => c !== null);
             const pending = picked && piece.start >= picked.start && piece.end <= picked.end;
+            const inFocus = focused && piece.start >= focused.start && piece.end <= focused.end;
             const page = pageAt.get(piece.start);
             const content = text.slice(piece.start, piece.end);
             const common = {
               "data-page": page && page > 1 ? page : undefined,
-              className: pending ? "pending" : undefined,
+              className: pending ? "pending" : inFocus ? "focus" : undefined,
             };
             if (here.length === 0) {
               return (
@@ -227,18 +286,30 @@ export function Reader(props: {
                 </span>
               );
             }
-            const coded = here.flatMap((m) => (m.coding ? [m.coding] : []));
+            const coded = here.flatMap((m) => (m.kind === "coding" ? [m.coding] : []));
             const lines = [...new Set(coded.map((c) => colours.get(c.code) ?? "#888888"))];
-            const show = () => setShown(here.map(idOf));
-            const quoted = coded.length < here.length;
+            const show = () => {
+              setShown(here.map((m) => m.id));
+              setFocus(shortest(here));
+            };
+            const has = (kind: Mark["kind"]) => here.some((m) => m.kind === kind);
             return (
               <mark
                 key={piece.start}
                 {...common}
-                className={[pending && "pending", quoted && "quoted"].filter(Boolean).join(" ") || undefined}
+                className={
+                  [
+                    pending && "pending",
+                    has("quoted") && "quoted",
+                    has("reading") && "read",
+                    inFocus && "focus",
+                  ]
+                    .filter(Boolean)
+                    .join(" ") || undefined
+                }
                 data-at={startAt.get(piece.start)}
                 tabIndex={0}
-                aria-pressed={here.some((m) => shown.includes(idOf(m)))}
+                aria-pressed={here.some((m) => shown.includes(m.id))}
                 role="button"
                 style={{
                   background: lines.length ? `color-mix(in srgb, ${lines[0]} 18%, transparent)` : "none",
@@ -255,16 +326,30 @@ export function Reader(props: {
           })}
         </div>
       </article>
-      <aside aria-label="Codes on this passage" className={chosen.length ? "has-details" : undefined}>
-        {chosen.length === 0 ? (
+      <aside aria-label="About this passage" className={passage ? "has-details" : undefined}>
+        {!passage ? (
           <p className="hint">
-            Select words to code them or quote them in a memo. Click a marked passage to see who coded it, and which memos quote it.
+            Select words to write down a reading, quote them in a memo or code them. Click a marked passage to return to it.
           </p>
         ) : (
           <>
-          <button className="close-details" onClick={() => setShown([])}>
+          <button className="close-details" onClick={() => {
+              setShown([]);
+              setFocus(null);
+            }}
+          >
             Close
           </button>
+          <Readings
+            key={`${passage.start}-${passage.end}`}
+            source={source.id}
+            passage={passage}
+            readings={ofPassage}
+            snap={snap}
+            run={run}
+            onSnap={onSnap}
+          />
+          {details.length > 0 && <h2>Codes</h2>}
           <ul>
             {details.map((c) => (
               <li key={c.id}>
@@ -321,11 +406,11 @@ export function Reader(props: {
           }}
           onClick={() => pick(touched)}
         >
-          Code or quote
+          Use this passage
         </button>
       )}
       {picked && (
-        <CodePicker snap={snap} at={picked} touch={pointer.current !== "mouse"} onPick={apply} onQuote={quote} onClose={() => setPicked(null)} />
+        <CodePicker snap={snap} at={picked} touch={pointer.current !== "mouse"} onPick={apply} onQuote={quote} onQuoteHere={props.quoteBeside && quoteHere} onRead={read} onClose={() => setPicked(null)} />
       )}
     </div>
   );
@@ -338,6 +423,9 @@ function CodePicker(props: {
   touch: boolean;
   onPick: (code: string | { create: string }) => void;
   onQuote: (memo: Memo | { create: string }) => void;
+  /** Quote in the memo that is open beside, without asking which. */
+  onQuoteHere?: () => void;
+  onRead: () => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -385,6 +473,23 @@ function CodePicker(props: {
             : undefined
       }
     >
+      <div className="picker-actions">
+        <button className="write-reading" onClick={props.onRead}>
+          Write a reading
+        </button>
+        <button
+          className="switch"
+          onClick={() => {
+            if (props.onQuoteHere && !quoting) return props.onQuoteHere();
+            setQuoting(!quoting);
+            setQuery("");
+            setActive(0);
+            if (!props.touch) box.current?.querySelector("input")?.focus();
+          }}
+        >
+          {quoting ? "Code it instead" : props.onQuoteHere ? "Quote beside" : "Quote in a memo…"}
+        </button>
+      </div>
       <input
         id="pick-code"
         autoFocus={!props.touch}
@@ -422,17 +527,6 @@ function CodePicker(props: {
           </li>
         ))}
       </ul>
-      <button
-        className="switch"
-        onClick={() => {
-          setQuoting(!quoting);
-          setQuery("");
-          setActive(0);
-          if (!props.touch) box.current?.querySelector("input")?.focus();
-        }}
-      >
-        {quoting ? "Code it instead" : "Quote in a memo…"}
-      </button>
     </div>
   );
 }
