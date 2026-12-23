@@ -1,4 +1,6 @@
-// Drives two real copies of the desktop app, sharing through a folder.
+// Drives two real copies of the app, sharing through a folder. Ana uses it as on
+// a computer; Ben as on an iPad held upright: Strand keeps his projects, and he
+// selects by touch.
 //
 // Linux only: needs WebKitWebDriver (Debian/Ubuntu: webkit2gtk-driver) and a
 // display (use xvfb-run on a server). Build the app first:
@@ -48,12 +50,12 @@ function samplePdf() {
 }
 
 class Person {
-  static async start(name, port) {
+  static async start(name, port, env = {}) {
     const p = new Person();
     p.name = name;
     p.driver = spawn("WebKitWebDriver", [`--port=${port}`], {
       // Separate settings, as if on separate computers.
-      env: { ...process.env, TAURI_WEBVIEW_AUTOMATION: "true", TAURI_AUTOMATION: "true", XDG_DATA_HOME: join(dir, name, "data") },
+      env: { ...process.env, TAURI_WEBVIEW_AUTOMATION: "true", TAURI_AUTOMATION: "true", XDG_DATA_HOME: join(dir, name, "data"), ...env },
       stdio: "ignore",
     });
     p.base = `http://127.0.0.1:${port}`;
@@ -137,6 +139,29 @@ class Person {
       }],
     });
   }
+  /** Select as touch does: the system changes the selection, then a button. */
+  async touchSelect(words) {
+    const found = await this.run(
+      `const text = document.querySelector(".text");
+       text.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+       const walk = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+       for (let n; (n = walk.nextNode()); ) {
+         const at = n.data.indexOf(arguments[0]);
+         if (at < 0) continue;
+         getSelection().setBaseAndExtent(n, at, n, at + arguments[0].length);
+         return true;
+       }`,
+      words,
+    );
+    assert(found, `"${words}" not found`);
+    await this.click(".code-this");
+  }
+  /** Open something from the list, which narrow screens hide. */
+  async open(css, text) {
+    await this.find(".toggle");
+    if (await this.run("return document.querySelector('#project-list').hidden")) await this.click(".toggle");
+    await this.click(css, text);
+  }
   async code(words, name) {
     await this.select(words);
     await this.type("#pick-code", name + "\uE007");
@@ -169,8 +194,9 @@ try {
   const shared = join(dir, "shared");
   mkdirSync(shared);
 
-  const [ana, ben] = await Promise.all([Person.start("Ana", 4551), Person.start("Ben", 4552)]);
+  const [ana, ben] = await Promise.all([Person.start("Ana", 4551), Person.start("Ben", 4552, { STRAND_KEEPS_PROJECTS: "1" })]);
   people.push(ana, ben);
+  await ben.call("POST", "/window/rect", { x: 0, y: 0, width: 820, height: 1100 });
 
   // Ana makes a project and imports an interview.
   await ana.shot("1-welcome");
@@ -222,16 +248,21 @@ try {
   // Ben joins and reads the same passage differently.
   await ben.click("[role=tab]", "Join a shared project");
   await ben.field("Repository address", shared);
-  await ben.field("Empty folder", join(dir, "ben-project"));
   await ben.click("button.primary", "Join project");
   await ben.find("h1", "Patient experience");
   await ben.type("form input", "Ben");
   await ben.click("button.primary", "Join");
-  await ben.click(".sources button", "Interview 1");
+  await ben.open(".sources button", "Interview 1");
   await ben.find("mark", "I never felt safe");
-  await ben.code("nobody explained what would happen", "Being kept in the dark");
+  assert(await ben.run("return document.querySelector('#project-list').hidden"));
+  await ben.touchSelect("nobody explained what would happen");
+  await ben.shot("8-touch");
+  await ben.type("#pick-code", "Being kept in the dark\uE007");
+  await ben.find("mark", "nobody");
+  // A trackpad or mouse works on an iPad too.
   await ben.select("felt safe there");
   await ben.type("#pick-code", "Trust\uE007");
+  await ben.find("#sync .count", "4");
   await ben.click("mark", "felt safe there");
   await ben.find("aside strong", "Trust");
   await ben.shot("5-overlap");
@@ -239,7 +270,7 @@ try {
   // Both define "Trust" differently.
   await Promise.all(
     [[ana, "Relying on a person"], [ben, "Relying on the institution"]].map(async ([p, words]) => {
-      await p.click(".codes button", "Trust");
+      await p.open(".codes button", "Trust");
       await p.type("#definition", words);
       await p.click("#save-code");
       await p.find("#save-code:disabled");
@@ -258,7 +289,7 @@ try {
   assert.match(await ana.sync(), /up to date/);
 
   for (const p of [ana, ben]) {
-    await p.click(".codes button", "Trust");
+    await p.open(".codes button", "Trust");
     const definition = await p.run("return document.querySelector('#definition').value");
     assert.equal(definition, "Relying on a person");
     await p.find("main h2", "2 passages");
@@ -271,12 +302,24 @@ try {
   await ana.click(".passages button", "Ben");
   await ana.click("mark", "felt safe there");
   await ana.find("aside", "Ben");
-  const buttons = await ana.run("return document.querySelectorAll('aside button').length");
+  const buttons = await ana.run("return document.querySelectorAll('aside li button').length");
   assert.equal(buttons, 1);
 
   // The original PDF stayed with Ana.
   assert.equal(readdirSync(join(dir, "ana-project/.strand/originals")).length, 1);
-  assert(!readdirSync(join(dir, "ben-project"), { recursive: true }).some((f) => f.endsWith(".pdf")));
+  const bens = readdirSync(join(dir, "Ben/data"), { recursive: true });
+  assert(bens.some((f) => f.endsWith("content.txt")));
+  assert(!bens.some((f) => f.endsWith(".pdf")));
+
+  // Ben's project is in his list, and can be removed from there.
+  await ben.click("button", "Close project");
+  await ben.find(".recent button", "Patient experience");
+  await ben.shot("9-kept");
+  await ben.click(".recent button", "Remove");
+  await ben.find("dialog", "safe in the shared location");
+  await ben.click("dialog button.danger");
+  await ben.find(".recent", "No projects yet");
+  assert(!readdirSync(join(dir, "Ben/data"), { recursive: true }).some((f) => f.endsWith("content.txt")));
   console.log("Two people coded, disagreed, and ended up with the same project.");
 } catch (e) {
   for (const p of people) await p.shot(`failed-${p.name}`).catch(() => {});

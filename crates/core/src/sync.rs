@@ -123,6 +123,11 @@ impl Project {
         Ok(walk.count())
     }
 
+    /// Whether this copy holds work that exists nowhere else.
+    pub fn has_unshared_work(&self) -> Result<bool> {
+        Ok(self.remote_url().is_none() || self.unsynced()? > 0)
+    }
+
     /// Fetch colleagues' work, combine it with ours and send the result.
     pub fn sync(
         &self,
@@ -341,6 +346,7 @@ fn callbacks(creds: Option<&Credentials>) -> RemoteCallbacks<'_> {
         if allowed.contains(CredentialType::USERNAME) {
             return Cred::username(username.unwrap_or("git"));
         }
+        #[cfg(not(target_os = "ios"))]
         if attempts <= 2 && allowed.contains(CredentialType::SSH_KEY) {
             return Cred::ssh_key_from_agent(username.unwrap_or("git")).map_err(|_| auth_error());
         }

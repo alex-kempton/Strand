@@ -1,6 +1,6 @@
 # Strand
 
-A desktop app for coding qualitative texts together. *Strand is a working title.*
+An app for Mac, Linux and iPad for coding qualitative texts together. *Strand is a working title.*
 
 - **Import** a PDF: its text is extracted, you check and anonymise it, then freeze it.
 - **Code** passages, and see everything gathered under a code.
@@ -39,24 +39,53 @@ Status: early prototype. Don't rely on it as the only copy of real data.
 If you find a security problem, please report it privately through the
 repository's *Security* tab rather than in a public issue.
 
-## Develop
+## Run it
 
-Needs Node 22.13+, Rust, and
-[Tauri's system packages](https://v2.tauri.app/start/prerequisites/).
+Strand runs on Linux, Mac and iPad from the same code. You need
+[Node](https://nodejs.org) 22.13+ and Rust from [rustup](https://rustup.rs).
+
+**Mac or Linux.** On a Mac, first run `xcode-select --install`. On Linux, install
+[Tauri's system packages](https://v2.tauri.app/start/prerequisites/#linux).
 
 ```sh
 npm install
-npm run tauri dev                              # run the app
+npm run tauri dev
+```
+
+**iPad simulator.** Needs a Mac with [Xcode](https://apps.apple.com/app/xcode/id497799835)
+(the full app, opened once, with its iOS platform installed) and Homebrew.
+
+```sh
+brew install cocoapods
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim   # Intel Mac: also x86_64-apple-ios
+npm install
+npm run tauri ios init                                      # once
+npm run tauri ios dev                                       # then choose an iPad
+```
+
+**Your own iPad.** Connect it by cable, run `npm run tauri ios dev -- --open`, choose
+your Apple account under *Signing & Capabilities* in Xcode, and press Run.
+
+On iPad, Strand keeps projects inside the app, and shares them through an `https://`
+address with an access token. Shared folders and SSH are for computers only.
+Projects are included in the iPad's backups, such as iCloud Backup, unless you turn
+that off for Strand in Settings.
+
+## Develop
+
+```sh
 npm test                                       # clean-up and offset logic
 cargo test -p strand-core                      # format, freezing and merging
 npm run tauri build -- --debug --no-bundle     # build, then (Linux only):
-xvfb-run -s "-screen 0 1400x900x24" npm run e2e
+xvfb-run -s "-screen 0 1400x1200x24" npm run e2e
 ```
+
+Every change to `main` is built and tested on Linux, Mac and an iPad simulator.
 
 | Where | What |
 |---|---|
 | `crates/core` | Project format, freezing, merging and syncing. No interface code. |
-| `src-tauri` | Desktop shell that exposes the core to the interface |
+| `src-tauri` | App shell that exposes the core to the interface |
 | `src` | Interface (React) and PDF text extraction (PDF.js) |
 | `e2e` | Two real copies of the app working together |
 

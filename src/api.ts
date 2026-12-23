@@ -41,6 +41,12 @@ export interface Snapshot {
   remote: string | null;
   unsynced: number;
 }
+/** A project that Strand keeps itself, on iPad. */
+export interface Kept {
+  path: string;
+  name: string;
+  unshared: boolean;
+}
 export interface HistoryEntry {
   author: string;
   message: string;
@@ -75,6 +81,9 @@ export function asFailure(e: unknown): Failure {
 }
 
 export const api = {
+  /** `null` where people choose folders themselves. */
+  keptProjects: () => invoke<Kept[] | null>("kept_projects"),
+  removeKeptProject: (path: string) => invoke<void>("remove_kept_project", { path }),
   createProject: (path: string, name: string, coder: string) =>
     invoke<Snapshot>("create_project", { path, name, coder }),
   openProject: (path: string) => invoke<Snapshot>("open_project", { path }),

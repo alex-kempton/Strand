@@ -169,6 +169,9 @@ pub(crate) fn check_format(info: &ProjectInfo) -> Result<()> {
 /// Refuse addresses that would send texts or passwords unencrypted, or that
 /// have a password written into them (it would be saved in plain sight).
 pub(crate) fn check_address(address: &str) -> Result<()> {
+    if cfg!(target_os = "ios") && !address.contains("://") && !address.starts_with('/') {
+        return msg("On iPad, use an address that starts with https://");
+    }
     let Some((scheme, rest)) = address.split_once("://") else { return Ok(()) };
     let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
     let (user, host) = authority.rsplit_once('@').unwrap_or(("", authority));
@@ -178,6 +181,9 @@ pub(crate) fn check_address(address: &str) -> Result<()> {
     match scheme.to_ascii_lowercase().as_str() {
         "http" | "git" if !this_computer => {
             return msg("That address isn't encrypted. Use one that starts with https:// or an SSH address.")
+        }
+        "ssh" if cfg!(target_os = "ios") => {
+            return msg("On iPad, use an address that starts with https://")
         }
         _ => {}
     }
@@ -210,11 +216,12 @@ mod tests {
 
     #[test]
     fn addresses() {
+        for ssh in ["ssh://git@example.org:22/a.git", "git@example.org:team/a.git"] {
+            assert_eq!(check_address(ssh).is_ok(), !cfg!(target_os = "ios"), "{ssh}");
+        }
         for ok in [
             "https://example.org/a.git",
             "https://ana@example.org/a.git",
-            "ssh://git@example.org:22/a.git",
-            "git@example.org:team/a.git",
             "/mnt/shared",
             "http://127.0.0.1:8080/a.git",
         ] {

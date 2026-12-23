@@ -20,8 +20,9 @@ export function Dialog(props: { title: string; onClose: () => void; children: Re
   );
 }
 
-// Places the user has agreed to share with, per project folder. A project
-// folder received from someone else may already point somewhere.
+// Places the user has agreed to share with, per project. A project
+// folder received from someone else may already point somewhere. Keyed by id,
+// because on iPad the path changes whenever the app is updated.
 const APPROVED = "approved-locations";
 const approved = (): Record<string, string> => {
   try {
@@ -30,9 +31,9 @@ const approved = (): Record<string, string> => {
     return {};
   }
 };
-export const isApproved = (path: string, remote: string) => approved()[path] === remote;
-export function approve(path: string, remote: string) {
-  localStorage.setItem(APPROVED, JSON.stringify({ ...approved(), [path]: remote }));
+export const isApproved = (id: string, remote: string) => approved()[id] === remote;
+export function approve(id: string, remote: string) {
+  localStorage.setItem(APPROVED, JSON.stringify({ ...approved(), [id]: remote }));
 }
 
 export function when(time: number | string): string {

@@ -12,6 +12,29 @@ interface Picked {
   y: number;
 }
 
+/** What is selected inside `body`, without surrounding spaces. */
+function selected(body: HTMLElement | null, text: string): Picked | null {
+  const selection = window.getSelection();
+  if (!body || !selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return null;
+  const before = document.createRange();
+  before.setStart(body, 0);
+  before.setEnd(range.startContainer, range.startOffset);
+  let start = before.toString().length;
+  let end = start + range.toString().length;
+  while (start < end && /\s/.test(text[start]!)) start++;
+  while (end > start && /\s/.test(text[end - 1]!)) end--;
+  if (start === end) return null;
+  const box = range.getBoundingClientRect();
+  return {
+    start,
+    end,
+    x: Math.max(8, Math.min(box.left, window.innerWidth - 300)),
+    y: Math.max(8, Math.min(box.bottom + 6, window.innerHeight - 320)),
+  };
+}
+
 export function Reader(props: {
   source: Source;
   at?: number;
@@ -26,6 +49,9 @@ export function Reader(props: {
   const [attempt, setAttempt] = useState(0);
   const [picked, setPicked] = useState<Picked | null>(null);
   const [shown, setShown] = useState<string[]>([]);
+  // Selected by touch, waiting for the "Code this" button.
+  const [touched, setTouched] = useState<Picked | null>(null);
+  const pointer = useRef("mouse");
   const body = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -60,6 +86,16 @@ export function Reader(props: {
     body.current?.querySelector(`[data-at="${props.at}"]`)?.scrollIntoView({ block: "center" });
   }, [ready, props.at]);
 
+  // Touch selections are adjusted with handles, which only this event reports.
+  useEffect(() => {
+    if (text === null) return;
+    const changed = () => {
+      if (pointer.current !== "mouse") setTouched(selected(body.current, text));
+    };
+    document.addEventListener("selectionchange", changed);
+    return () => document.removeEventListener("selectionchange", changed);
+  }, [text]);
+
   if (damaged) {
     return (
       <div className="empty">
@@ -79,28 +115,11 @@ export function Reader(props: {
   }
   if (text === null) return null;
 
-  const pickSelection = () => {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || !body.current) return;
-    const range = selection.getRangeAt(0);
-    if (!body.current.contains(range.startContainer) || !body.current.contains(range.endContainer))
-      return;
-    const before = document.createRange();
-    before.setStart(body.current, 0);
-    before.setEnd(range.startContainer, range.startOffset);
-    let start = before.toString().length;
-    let end = start + range.toString().length;
-    while (start < end && /\s/.test(text[start]!)) start++;
-    while (end > start && /\s/.test(text[end - 1]!)) end--;
-    if (start === end) return;
-    const box = range.getBoundingClientRect();
-    setPicked({
-      start,
-      end,
-      x: Math.min(box.left, window.innerWidth - 300),
-      y: Math.max(8, Math.min(box.bottom + 6, window.innerHeight - 320)),
-    });
-    selection.removeAllRanges();
+  const pick = (selection: Picked | null) => {
+    if (!selection) return;
+    setTouched(null);
+    setPicked(selection);
+    window.getSelection()?.removeAllRanges();
   };
 
   const apply = async (code: string | { create: string }) => {
@@ -131,7 +150,14 @@ export function Reader(props: {
     <div className="reader">
       <article>
         <h1>{source.title}</h1>
-        <div className="text" ref={body} onMouseUp={pickSelection}>
+        <div
+          className="text"
+          ref={body}
+          onPointerDown={(e) => (pointer.current = e.pointerType)}
+          onMouseUp={() => {
+            if (pointer.current === "mouse") pick(selected(body.current, text));
+          }}
+        >
           {pieces.map((piece) => {
             const here = piece.items.filter((c) => c !== null);
             const pending = picked && piece.start >= picked.start && piece.end <= picked.end;
@@ -174,12 +200,16 @@ export function Reader(props: {
           })}
         </div>
       </article>
-      <aside aria-label="Codes on this passage">
+      <aside aria-label="Codes on this passage" className={details.length ? "has-details" : undefined}>
         {details.length === 0 ? (
           <p className="hint">
             Select words to code them. Click a coloured passage to see who coded it, and how.
           </p>
         ) : (
+          <>
+          <button className="close-details" onClick={() => setShown([])}>
+            Close
+          </button>
           <ul>
             {details.map((c) => (
               <li key={c.id}>
@@ -202,10 +232,26 @@ export function Reader(props: {
               </li>
             ))}
           </ul>
+          </>
         )}
       </aside>
+      {touched && !picked && (
+        <button
+          className="primary code-this"
+          // Before the tap clears the selection.
+          onPointerDown={(e) => {
+            e.preventDefault();
+            // Or the picker takes this for a tap outside it, and closes.
+            e.stopPropagation();
+            pick(touched);
+          }}
+          onClick={() => pick(touched)}
+        >
+          Code this passage
+        </button>
+      )}
       {picked && (
-        <CodePicker snap={snap} at={picked} onPick={apply} onClose={() => setPicked(null)} />
+        <CodePicker snap={snap} at={picked} touch={pointer.current !== "mouse"} onPick={apply} onClose={() => setPicked(null)} />
       )}
     </div>
   );
@@ -214,6 +260,8 @@ export function Reader(props: {
 function CodePicker(props: {
   snap: Snapshot;
   at: { x: number; y: number };
+  /** Opened by touch: leave the on-screen keyboard down until asked for. */
+  touch: boolean;
   onPick: (code: string | { create: string }) => void;
   onClose: () => void;
 }) {
@@ -237,18 +285,29 @@ function CodePicker(props: {
 
   const { onClose } = props;
   useEffect(() => {
-    const outside = (e: MouseEvent) => {
+    const outside = (e: PointerEvent) => {
       if (!box.current?.contains(e.target as Node)) onClose();
     };
-    document.addEventListener("mousedown", outside);
-    return () => document.removeEventListener("mousedown", outside);
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
   }, [onClose]);
 
   return (
-    <div className="picker" ref={box} style={{ left: props.at.x, top: props.at.y }}>
+    <div
+      className={props.touch ? "picker by-touch" : "picker"}
+      ref={box}
+      style={
+        !props.touch
+          ? { left: props.at.x, top: props.at.y }
+          : // Below the passage if there is room above the keyboard, else at the top.
+            props.at.y < window.innerHeight * 0.4
+            ? { top: props.at.y }
+            : undefined
+      }
+    >
       <input
         id="pick-code"
-        autoFocus
+        autoFocus={!props.touch}
         role="combobox"
         aria-expanded="true"
         aria-controls="picker-options"

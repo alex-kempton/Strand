@@ -27,11 +27,13 @@ const FIELDS: Record<string, string> = {
 
 export function SyncDialog(props: {
   snap: Snapshot;
+  /** On iPad there are no shared folders, only addresses. */
+  kept: boolean;
   onSnap: (snap: Snapshot) => void;
   onClose: () => void;
 }) {
-  const { snap, onSnap } = props;
-  const ready = snap.remote !== null && isApproved(snap.path, snap.remote);
+  const { snap, onSnap, kept } = props;
+  const ready = snap.remote !== null && isApproved(snap.project.id, snap.remote);
   const [step, setStep] = useState<Step>(ready ? { kind: "working" } : { kind: "connect" });
   const [target, setTarget] = useState(snap.remote ?? "");
   const [allowed, setAllowed] = useState(false);
@@ -99,7 +101,7 @@ export function SyncDialog(props: {
             started.current = true;
             try {
               const next = await api.connect(target);
-              if (next.remote) approve(next.path, next.remote);
+              if (next.remote) approve(next.project.id, next.remote);
               onSnap(next);
               await sync(null, []);
             } catch (err) {
@@ -108,9 +110,12 @@ export function SyncDialog(props: {
           }}
         >
           <label className="field">
-            Repository address, or an empty folder on a shared drive
+            {kept ? "Repository address" : "Repository address, or an empty folder on a shared drive"}
             <input
               id="target"
+              inputMode="url"
+              autoCapitalize="off"
+              autoCorrect="off"
               value={target}
               onChange={(e) => setTarget(e.target.value)}
               placeholder="https://gitlab.example.ac.uk/team/study.git"

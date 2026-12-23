@@ -1,0 +1,79 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev webkit2gtk-driver librsvg2-dev libxdo-dev libssl-dev xvfb
+      - run: npm ci
+      - run: npm test
+      - run: cargo test -p strand-core -- --include-ignored
+      - run: npm run tauri build -- --debug --no-bundle
+      - name: Two people working together
+        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1400x1200x24" npm run e2e
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: cargo test -p strand-core -- --include-ignored
+      - run: npm run tauri build -- --debug --bundles app
+      - name: The app starts and stays open
+        run: |
+          target/debug/bundle/macos/Strand.app/Contents/MacOS/strand &
+          sleep 15
+          kill -0 $!
+
+  ipad:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - run: npm ci
+      - name: Start an iPad simulator
+        run: |
+          id=$(xcrun simctl list devices available | grep -m1 -E "iPad (Air|Pro)" | grep -oE "[0-9A-F-]{36}")
+          echo "IPAD=$id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id"
+      - name: Merging, freezing and encryption work on iPadOS
+        env:
+          CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted
+        run: cargo test -p strand-core --target aarch64-apple-ios-sim -- --include-ignored
+      - run: npm run tauri ios init -- --ci
+      - run: npm run tauri ios build -- --debug --target aarch64-sim --ci
+      - name: The app starts and stays open
+        run: |
+          app=$(find src-tauri/gen/apple/build -name "*.app" -type d | head -1)
+          xcrun simctl install "$IPAD" "$app"
+          xcrun simctl launch "$IPAD" org.strand.coding
+          sleep 20
+          xcrun simctl spawn "$IPAD" launchctl list | grep org.strand.coding
+          xcrun simctl io "$IPAD" screenshot ipad.png
+      - uses: actions/upload-artifact@v4
+        with: { name: ipad-screenshot, path: ipad.png }

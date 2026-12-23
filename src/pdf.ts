@@ -1,6 +1,7 @@
-import * as pdfjs from "pdfjs-dist";
+// The "legacy" build also runs in the web views of older macOS and iPadOS.
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { layOut, type Line } from "./cleanup";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;

@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { api, asFailure, type HistoryEntry, type Snapshot } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { api, asFailure, type HistoryEntry, type Kept, type Snapshot } from "./api";
 import { CodeTree } from "./CodeTree";
 import { CodeView } from "./CodeView";
 import { Importer } from "./Importer";
@@ -22,6 +22,9 @@ export function App() {
   const [view, setView] = useState<View>(null);
   const [error, setError] = useState<string | null>(null);
   const [coder, setCoder] = useState("");
+  // Undefined until we know whether this device lets people choose folders.
+  const [kept, setKept] = useState<Kept[] | null | undefined>();
+  const [listOpen, setListOpen] = useState(() => window.innerWidth > 1000);
   const [syncing, setSyncing] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
 
@@ -35,6 +38,19 @@ export function App() {
     }
   }, []);
 
+  const refreshKept = useCallback(() => {
+    void run(async () => setKept(await api.keptProjects()));
+  }, [run]);
+  useEffect(() => {
+    if (!snap) refreshKept();
+  }, [snap, refreshKept]);
+
+  /** Show something, and on narrow screens get the list out of the way. */
+  const go = (next: View) => {
+    setView(next);
+    if (window.innerWidth <= 1000) setListOpen(false);
+  };
+
   const alert = error && (
     <div className="alert" role="alert">
       <span>{error}</span>
@@ -42,7 +58,15 @@ export function App() {
     </div>
   );
 
-  if (!snap) return <>{alert}<Welcome run={run} onOpen={setSnap} /></>;
+  if (kept === undefined) return <>{alert}</>;
+  if (!snap) {
+    return (
+      <>
+        {alert}
+        <Welcome run={run} kept={kept} onKeptChanged={refreshKept} onOpen={setSnap} />
+      </>
+    );
+  }
   if (!snap.me) return <>{alert}<Join snap={snap} run={run} onJoin={setSnap} /></>;
 
   // Ignore a view whose item has gone (for example after a sync).
@@ -68,9 +92,17 @@ export function App() {
   }
 
   return (
-    <div className="app">
+    <div className={listOpen ? "app" : "app list-closed"}>
       {alert}
       <header>
+        <button
+          className="toggle"
+          aria-expanded={listOpen}
+          aria-controls="project-list"
+          onClick={() => setListOpen(!listOpen)}
+        >
+          {listOpen ? "Hide list" : "Show list"}
+        </button>
         <strong className="project-name">{snap.project.name}</strong>
         <label>
           Coding by{" "}
@@ -103,7 +135,7 @@ export function App() {
         </button>
       </header>
 
-      <nav aria-label="Project">
+      <nav aria-label="Project" id="project-list" hidden={!listOpen}>
         <section>
           <div className="section-head">
             <h2>Sources</h2>
@@ -114,7 +146,7 @@ export function App() {
                 accept=".pdf,application/pdf"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (file) setView({ kind: "import", file });
+                  if (file) go({ kind: "import", file });
                 }}
               />
             </label>
@@ -124,7 +156,7 @@ export function App() {
               <li key={s.id}>
                 <button
                   aria-current={source && source.id === s.id ? "true" : undefined}
-                  onClick={() => setView({ kind: "source", id: s.id })}
+                  onClick={() => go({ kind: "source", id: s.id })}
                 >
                   <span className="label">{s.title}</span>
                   <span className="tally">{codings.filter((c) => c.source === s.id).length}</span>
@@ -142,7 +174,7 @@ export function App() {
           current={code ? code.id : null}
           run={run}
           onSnap={setSnap}
-          onOpen={(id) => setView({ kind: "code", id })}
+          onOpen={(id) => go({ kind: "code", id })}
         />
       </nav>
 
@@ -173,7 +205,7 @@ export function App() {
         )}
       </main>
 
-      {syncing && <SyncDialog snap={snap} onSnap={setSnap} onClose={() => setSyncing(false)} />}
+      {syncing && <SyncDialog snap={snap} kept={kept !== null} onSnap={setSnap} onClose={() => setSyncing(false)} />}
       {history && (
         <Dialog title="Project history" onClose={() => setHistory(null)}>
           <HistoryList entries={history} />

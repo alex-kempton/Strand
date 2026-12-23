@@ -410,3 +410,24 @@ fn choices_made_while_syncing_are_in_the_history() {
         assert_eq!((latest.author.as_str(), latest.message.as_str()), ("Ben", expected));
     }
 }
+
+/// Needs the internet: `cargo test -- --ignored`. Checks that encryption and
+/// certificates work on this system, using any public repository.
+#[test]
+#[ignore]
+fn encrypted_connections_work() {
+    let dir = TempDir::new().unwrap();
+    let url = "https://github.com/octocat/Hello-World.git";
+    let error = Project::clone_from(url, &dir.path().join("x"), None).err().unwrap().to_string();
+    assert!(error.contains("no Strand project"), "{error}");
+}
+
+/// An impostor's certificate must be refused, not just a missing one.
+#[test]
+#[ignore]
+fn false_certificates_are_refused() {
+    let dir = TempDir::new().unwrap();
+    let url = "https://wrong.host.badssl.com/a.git";
+    let error = Project::clone_from(url, &dir.path().join("x"), None).err().unwrap().to_string();
+    assert!(error.to_lowercase().contains("certificate"), "{error}");
+}

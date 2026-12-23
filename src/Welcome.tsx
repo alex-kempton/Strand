@@ -1,8 +1,8 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
 import type { Run } from "./App";
-import { api, asFailure, type Snapshot } from "./api";
-import { approve } from "./ui";
+import { api, asFailure, type Kept, type Snapshot } from "./api";
+import { approve, Dialog } from "./ui";
 
 const RECENT = "recent-projects";
 
@@ -44,7 +44,15 @@ export function FolderField(props: {
   );
 }
 
-export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) => void }) {
+export function Welcome(props: {
+  run: Run;
+  /** Projects Strand keeps itself, or `null` where people choose folders. */
+  kept: Kept[] | null;
+  onKeptChanged: () => void;
+  onOpen: (snap: Snapshot) => void;
+}) {
+  const { run, kept, onOpen } = props;
+  const [removing, setRemoving] = useState<Kept | null>(null);
   const [mode, setMode] = useState<"open" | "new" | "join">("open");
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
@@ -60,7 +68,7 @@ export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) =>
     const snap = await run(work);
     setBusy(false);
     if (snap) {
-      remember(snap);
+      if (!kept) remember(snap);
       onOpen(snap);
     }
   };
@@ -71,7 +79,7 @@ export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) =>
     return go(async () => {
       try {
         const snap = await api.cloneProject(url, path, signIn ? { username, password } : null);
-        if (snap.remote) approve(snap.path, snap.remote);
+        if (snap.remote) approve(snap.project.id, snap.remote);
         return snap;
       } catch (e) {
         if (asFailure(e).kind === "auth") setSignIn(true);
@@ -87,11 +95,26 @@ export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) =>
       <div className="tabs" role="tablist">
         {(["open", "new", "join"] as const).map((m) => (
           <button key={m} role="tab" aria-selected={mode === m} onClick={() => setMode(m)}>
-            {{ open: "Open", new: "New project", join: "Join a shared project" }[m]}
+            {{ open: kept ? "My projects" : "Open", new: "New project", join: "Join a shared project" }[m]}
           </button>
         ))}
       </div>
-      <form
+      {kept && mode === "open" && (
+        <ul className="recent">
+          {kept.map((k) => (
+            <li key={k.path} className="row">
+              <button onClick={() => go(() => api.openProject(k.path))}>{k.name}</button>
+              <button aria-label={`Remove ${k.name}`} onClick={() => setRemoving(k)}>
+                Remove…
+              </button>
+            </li>
+          ))}
+          {kept.length === 0 && (
+            <li className="hint">No projects yet. Start a new one, or join one that a colleague has shared.</li>
+          )}
+        </ul>
+      )}
+      {(!kept || mode !== "open") && <form
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
@@ -99,8 +122,15 @@ export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) =>
       >
         {mode === "join" && (
           <label className="field">
-            Repository address or shared folder
-            <input value={url} onChange={(e) => setUrl(e.target.value)} required />
+            {kept ? "Repository address" : "Repository address or shared folder"}
+            <input
+              inputMode="url"
+              autoCapitalize="off"
+              autoCorrect="off"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              required
+            />
           </label>
         )}
         {mode === "new" && (
@@ -115,19 +145,43 @@ export function Welcome({ run, onOpen }: { run: Run; onOpen: (snap: Snapshot) =>
             </label>
           </>
         )}
-        <FolderField
-          label={mode === "open" ? "Project folder" : "Empty folder on this computer"}
-          value={path}
-          onChange={setPath}
-        />
+        {!kept && (
+          <FolderField
+            label={mode === "open" ? "Project folder" : "Empty folder on this computer"}
+            value={path}
+            onChange={setPath}
+          />
+        )}
         {mode === "join" && signIn && (
           <SignInFields {...{ username, setUsername, password, setPassword }} />
         )}
         <button className="primary" disabled={busy}>
           {busy ? "Working…" : { open: "Open project", new: "Create project", join: "Join project" }[mode]}
         </button>
-      </form>
-      {mode === "open" && recents().length > 0 && (
+      </form>}
+      {removing && (
+        <Dialog title={`Remove “${removing.name}” from this iPad?`} onClose={() => setRemoving(null)}>
+          <p className={removing.unshared ? "warning" : undefined}>
+            {removing.unshared
+              ? "It contains work that hasn't been synced. That work will be lost for good, along with the original PDFs you imported here."
+              : "Your work is safe in the shared location, and you can join the project again. Original PDFs you imported here will be deleted."}
+          </p>
+          <div className="actions">
+            <button onClick={() => setRemoving(null)}>Keep it</button>
+            <button
+              className="danger"
+              onClick={async () => {
+                await run(() => api.removeKeptProject(removing.path));
+                setRemoving(null);
+                props.onKeptChanged();
+              }}
+            >
+              Remove project
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {!kept && mode === "open" && recents().length > 0 && (
         <section>
           <h2>Recent</h2>
           <ul className="recent">
@@ -156,7 +210,7 @@ export function SignInFields(p: {
     <>
       <label className="field">
         Username
-        <input value={p.username} onChange={(e) => p.setUsername(e.target.value)} required />
+        <input autoCapitalize="off" autoCorrect="off" value={p.username} onChange={(e) => p.setUsername(e.target.value)} required />
       </label>
       <label className="field">
         Password or access token

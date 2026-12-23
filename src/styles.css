@@ -14,7 +14,9 @@
   color-scheme: light;
 }
 * { box-sizing: border-box; }
-body, h1, h2, p, ul, ol { margin: 0; padding: 0; }
+body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+body, h1, h2, p, ul, ol { margin: 0; }
+h1, h2, p, ul, ol { padding: 0; }
 ul, ol { list-style: none; }
 h2 { font-size: 14px; font-weight: 600; }
 small { color: var(--muted); font-size: 12px; }
@@ -60,7 +62,7 @@ input:not([type="checkbox"], [type="radio"], [type="color"], [type="file"]), sel
 
 /* Workspace */
 .app {
-  display: grid; height: 100vh; grid-template: auto 1fr / 270px 1fr;
+  display: grid; height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); grid-template: auto 1fr / 270px 1fr;
   grid-template-areas: "head head" "nav main";
 }
 .app > header {
@@ -128,7 +130,7 @@ aside q { font-family: var(--read); margin: 4px 0 8px; overflow-wrap: anywhere; 
 .history small { display: block; }
 
 /* Importer */
-.importer { height: 100vh; display: grid; grid-template-rows: auto auto auto 1fr auto; background: var(--ground); }
+.importer { height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); display: grid; grid-template-rows: auto auto auto 1fr auto; background: var(--ground); }
 .importer header, .tools, .importer footer { display: flex; gap: 10px; align-items: center; padding: 9px 16px; }
 .importer header { background: var(--paper); border-bottom: 1px solid var(--line); }
 .title { display: flex; gap: 8px; align-items: center; width: 320px; }
@@ -155,3 +157,44 @@ dialog form p { margin: 0; }
 .version { white-space: pre-wrap; overflow-wrap: anywhere; }
 .swatch { display: inline-block; width: 40px; height: 18px; border-radius: 4px; }
 .notices { display: grid; gap: 8px; padding-left: 18px; list-style: disc; }
+
+/* Narrower windows and iPads */
+[hidden] { display: none !important; }
+button.danger { background: var(--warn); border-color: var(--warn); color: #fff; }
+.recent .row button:first-child { flex: 1; }
+.recent .row button:last-child { width: auto; }
+.app { position: relative; }
+.app.list-closed { grid-template-columns: 1fr; grid-template-areas: "head" "main"; }
+.close-details { display: none; }
+.picker.by-touch { top: calc(70px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: min(420px, 92vw); }
+.code-this {
+  position: fixed; z-index: 9; left: 50%; transform: translateX(-50%);
+  bottom: calc(24px + env(safe-area-inset-bottom)); box-shadow: 0 4px 14px rgb(31 42 40 / 0.3);
+}
+@media (max-width: 1000px) {
+  .app { grid-template-columns: 1fr; grid-template-areas: "head" "main"; }
+  .app > nav { grid-area: main; z-index: 5; background: var(--ground); }
+  .reader { grid-template-columns: 1fr; }
+  aside { display: none; }
+  aside.has-details {
+    display: block; position: absolute; z-index: 4; inset: auto 0 0 0; max-height: 45%;
+    background: var(--paper); border-left: 0; border-top: 1px solid #aab5b0;
+    box-shadow: 0 -4px 16px rgb(31 42 40 / 0.14);
+  }
+  .close-details { display: block; margin: 0 0 12px auto; }
+  .tools { flex-wrap: wrap; }
+  .importer header small { display: none; }
+}
+@media (max-width: 850px) {
+  .compare { grid-template: 1fr 1fr / 1fr; }
+  .app > header { gap: 6px; padding-inline: 10px; }
+  .app > header label { font-size: 0; }
+  .app > header select { font-size: 14px; }
+}
+/* Fingers need bigger targets, and iPadOS zooms in on small text fields. */
+@media (pointer: coarse) {
+  button, .file-button, .picker li { min-height: 44px; }
+  .file-button { display: flex; align-items: center; }
+  input:not([type="checkbox"], [type="radio"], [type="color"], [type="file"]), select, textarea { min-height: 44px; font-size: 16px; }
+  input[type="checkbox"], input[type="radio"] { width: 22px; height: 22px; }
+}
