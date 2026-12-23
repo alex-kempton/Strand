@@ -1,0 +1,288 @@
+// Drives two real copies of the desktop app, sharing through a folder.
+//
+// Linux only: needs WebKitWebDriver (Debian/Ubuntu: webkit2gtk-driver) and a
+// display (use xvfb-run on a server). Build the app first:
+//   npm run tauri build -- --debug --no-bundle
+// Pass a folder as the first argument to save screenshots there.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const APP = resolve("target/debug/strand");
+const shots = process.argv[2];
+const dir = mkdtempSync(join(tmpdir(), "strand-e2e-"));
+const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A three-page PDF with a running header, page numbers and wrapped lines. */
+function samplePdf() {
+  const pages = [
+    ["Interviewer: Can you tell me how it was when you", "first arrived at the clinic?", "Maria Lopez: I never felt safe there. The staff were", "kind, but nobody ex-", "plained what would happen."],
+    ["Interviewer: And later on?", "Maria Lopez: Later I met one nurse who listened. That", "changed things. I started to trust her, and then I", "could ask questions."],
+    ["Interviewer: Is there anything else?", "Maria Lopez: Only that it should not depend on luck."],
+  ];
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"];
+  const kids = [];
+  pages.forEach((lines, i) => {
+    const text = (x, y, s) => `BT /F1 12 Tf ${x} ${y} Td (${s.replace(/[()\\]/g, "\\$&")}) Tj ET\n`;
+    let stream = text(72, 760, "Patient Experience Study") + text(300, 40, String(i + 1));
+    lines.forEach((line, n) => (stream += text(72, 700 - n * 16, line)));
+    objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}endstream`);
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${objects.length} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`);
+    kids.push(`${objects.length} 0 R`);
+  });
+  objects[1] = `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${kids.length} >>`;
+  let out = "%PDF-1.4\n";
+  const offsets = objects.map((o, i) => {
+    const at = out.length;
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+    return at;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  out += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  return out + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+}
+
+class Person {
+  static async start(name, port) {
+    const p = new Person();
+    p.name = name;
+    p.driver = spawn("WebKitWebDriver", [`--port=${port}`], {
+      // Separate settings, as if on separate computers.
+      env: { ...process.env, TAURI_WEBVIEW_AUTOMATION: "true", TAURI_AUTOMATION: "true", XDG_DATA_HOME: join(dir, name, "data") },
+      stdio: "ignore",
+    });
+    p.base = `http://127.0.0.1:${port}`;
+    for (let i = 0; ; i++) {
+      try {
+        await fetch(`${p.base}/status`);
+        break;
+      } catch (e) {
+        if (i > 50) throw e;
+        await sleep(100);
+      }
+    }
+    const session = await p.call("POST", "/session", {
+      capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary: APP } } },
+    });
+    p.base += `/session/${session.sessionId}`;
+    return p;
+  }
+  async call(method, path, body) {
+    const res = await fetch(this.base + path, { method, body: body && JSON.stringify(body) });
+    const { value } = await res.json();
+    if (value?.error) throw new Error(`${this.name}: ${path}: ${value.error}: ${value.message}`);
+    return value;
+  }
+  run(script, ...args) {
+    return this.call("POST", "/execute/sync", { script, args });
+  }
+  /** Wait for something visible matching a CSS selector and, optionally, text. */
+  async find(css, text = "") {
+    for (let i = 0; i < 100; i++) {
+      const found = await this.run(
+        `return [...document.querySelectorAll(arguments[0])].find(
+           (e) => e.textContent.includes(arguments[1]) && e.getClientRects().length) ?? null`,
+        css,
+        text,
+      );
+      if (found) return found[ELEMENT];
+      await sleep(100);
+    }
+    const page = await this.run("return document.body.innerText");
+    throw new Error(`${this.name}: nothing matches ${css} "${text}". Page:\n${page}`);
+  }
+  async click(css, text) {
+    await this.call("POST", `/element/${await this.find(css, text)}/click`, {});
+  }
+  async type(css, text, { clear = false, within = "" } = {}) {
+    const id = await this.find(css, within);
+    if (clear) await this.call("POST", `/element/${id}/clear`, {});
+    await this.call("POST", `/element/${id}/value`, { text });
+  }
+  field(label, text) {
+    return this.run(
+      `const l = [...document.querySelectorAll("label")].find((l) => l.textContent.includes(arguments[0]));
+       return l.querySelector("input, textarea")`,
+      label,
+    ).then((e) => this.call("POST", `/element/${e[ELEMENT]}/value`, { text }));
+  }
+  text(css = "body") {
+    return this.run("return document.querySelector(arguments[0])?.innerText ?? ''", css);
+  }
+  /** Select words by dragging the real mouse pointer across them. */
+  async select(words) {
+    const box = await this.run(
+      `const walk = document.createTreeWalker(document.querySelector(".text"), NodeFilter.SHOW_TEXT);
+       for (let n; (n = walk.nextNode()); ) {
+         const at = n.data.indexOf(arguments[0]);
+         if (at < 0) continue;
+         const r = document.createRange();
+         r.setStart(n, at); r.setEnd(n, at + arguments[0].length);
+         const rects = r.getClientRects(), a = rects[0], b = rects[rects.length - 1];
+         return { x1: a.left, y1: a.top + a.height / 2, x2: b.right, y2: b.top + b.height / 2 };
+       }`,
+      words,
+    );
+    assert(box, `"${words}" not found`);
+    const move = (x, y) => ({ type: "pointerMove", duration: 50, x: Math.round(x), y: Math.round(y) });
+    await this.call("POST", "/actions", {
+      actions: [{
+        type: "pointer", id: "mouse", parameters: { pointerType: "mouse" },
+        actions: [move(box.x1 + 1, box.y1), { type: "pointerDown", button: 0 }, move(box.x2 - 1, box.y2), move(box.x2, box.y2), { type: "pointerUp", button: 0 }],
+      }],
+    });
+  }
+  async code(words, name) {
+    await this.select(words);
+    await this.type("#pick-code", name + "\uE007");
+    await this.find("mark", words.slice(0, 8));
+  }
+  async sync() {
+    await this.click("#sync");
+    await this.find("dialog h2", "Synced");
+    const said = await this.text("dialog");
+    await this.click("#sync-close");
+    return said;
+  }
+  async shot(name) {
+    if (!shots) return;
+    mkdirSync(shots, { recursive: true });
+    await sleep(300);
+    writeFileSync(join(shots, `${name}.png`), Buffer.from(await this.call("GET", "/screenshot"), "base64"));
+  }
+  async stop() {
+    await this.call("DELETE", "").catch(() => {});
+    this.driver.kill();
+    await sleep(500);
+  }
+}
+
+const people = [];
+try {
+  const pdf = join(dir, "Interview 1.pdf");
+  writeFileSync(pdf, samplePdf(), "latin1");
+  const shared = join(dir, "shared");
+  mkdirSync(shared);
+
+  const [ana, ben] = await Promise.all([Person.start("Ana", 4551), Person.start("Ben", 4552)]);
+  people.push(ana, ben);
+
+  // Ana makes a project and imports an interview.
+  await ana.shot("1-welcome");
+  await ana.click("[role=tab]", "New project");
+  await ana.field("Project name", "Patient experience");
+  await ana.field("Your name", "Ana");
+  await ana.field("Empty folder", join(dir, "ana-project"));
+  await ana.click("button.primary", "Create project");
+  await ana.find("#sync");
+  await ana.type(".file-button input", pdf);
+  await ana.find("canvas");
+  await ana.click(".tools button", "Remove headers");
+  await ana.click(".tools button", "Join broken lines");
+  await ana.type("[aria-label='Find a name']", "Maria Lopez");
+  await ana.type("[aria-label='Replace it with']", "P1");
+  await ana.click(".tools button", "Replace everywhere");
+  await ana.find(".note", "3 times");
+  await ana.shot("2-import");
+  await ana.click("button", "Freeze text…");
+  await ana.click("#freeze");
+  await ana.find(".text", "I never felt safe there.");
+  const frozen = await ana.run("return document.querySelector('.text').textContent");
+  assert.equal(
+    frozen,
+    "Interviewer: Can you tell me how it was when you first arrived at the clinic?\n" +
+      "P1: I never felt safe there. The staff were kind, but nobody explained what would happen.\n" +
+      "Interviewer: And later on?\n" +
+      "P1: Later I met one nurse who listened. That changed things. I started to trust her, and then I could ask questions.\n" +
+      "Interviewer: Is there anything else?\nP1: Only that it should not depend on luck.\n",
+  );
+
+  // She codes across a page break and creates codes as she goes.
+  await ana.select("I never felt safe there.");
+  await ana.type("#pick-code", "Safety");
+  await ana.shot("3-coding");
+  await ana.type("#pick-code", "\uE007");
+  await ana.find("mark", "I never felt safe");
+  await ana.code("I started to trust her", "Trust");
+
+  // She shares it through a folder.
+  await ana.click("#sync");
+  await ana.type("#target", shared);
+  await ana.click("#allowed");
+  await ana.shot("4-connect");
+  await ana.click("button", "Connect and sync");
+  await ana.find("dialog h2", "Synced");
+  await ana.click("#sync-close");
+
+  // Ben joins and reads the same passage differently.
+  await ben.click("[role=tab]", "Join a shared project");
+  await ben.field("Repository address", shared);
+  await ben.field("Empty folder", join(dir, "ben-project"));
+  await ben.click("button.primary", "Join project");
+  await ben.find("h1", "Patient experience");
+  await ben.type("form input", "Ben");
+  await ben.click("button.primary", "Join");
+  await ben.click(".sources button", "Interview 1");
+  await ben.find("mark", "I never felt safe");
+  await ben.code("nobody explained what would happen", "Being kept in the dark");
+  await ben.select("felt safe there");
+  await ben.type("#pick-code", "Trust\uE007");
+  await ben.click("mark", "felt safe there");
+  await ben.find("aside strong", "Trust");
+  await ben.shot("5-overlap");
+
+  // Both define "Trust" differently.
+  await Promise.all(
+    [[ana, "Relying on a person"], [ben, "Relying on the institution"]].map(async ([p, words]) => {
+      await p.click(".codes button", "Trust");
+      await p.type("#definition", words);
+      await p.click("#save-code");
+      await p.find("#save-code:disabled");
+    }),
+  );
+  await ana.sync();
+  await ben.click("#sync");
+  await ben.find("legend", "definition");
+  assert.match(await ben.text("dialog"), /Ana/);
+  await ben.click("input[value=theirs]");
+  await ben.shot("6-conflict");
+  await ben.click("#resolve");
+  await ben.find("dialog h2", "Synced");
+  await ben.click("#sync-close");
+  await ana.sync();
+  assert.match(await ana.sync(), /up to date/);
+
+  for (const p of [ana, ben]) {
+    await p.click(".codes button", "Trust");
+    const definition = await p.run("return document.querySelector('#definition').value");
+    assert.equal(definition, "Relying on a person");
+    await p.find("main h2", "2 passages");
+  }
+  await ana.click("button", "Show history");
+  await ana.find(".history", "kept Ana's definition");
+  await ana.shot("7-code");
+
+  // Ana can jump to Ben's passage but not remove it.
+  await ana.click(".passages button", "Ben");
+  await ana.click("mark", "felt safe there");
+  await ana.find("aside", "Ben");
+  const buttons = await ana.run("return document.querySelectorAll('aside button').length");
+  assert.equal(buttons, 1);
+
+  // The original PDF stayed with Ana.
+  assert.equal(readdirSync(join(dir, "ana-project/.strand/originals")).length, 1);
+  assert(!readdirSync(join(dir, "ben-project"), { recursive: true }).some((f) => f.endsWith(".pdf")));
+  console.log("Two people coded, disagreed, and ended up with the same project.");
+} catch (e) {
+  for (const p of people) await p.shot(`failed-${p.name}`).catch(() => {});
+  console.error(e);
+  process.exitCode = 1;
+} finally {
+  await Promise.all(people.map((p) => p.stop()));
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+}

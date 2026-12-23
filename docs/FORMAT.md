@@ -1,0 +1,51 @@
+# Project format, version 1
+
+A project is a git repository of small files, on the branch `main`.
+
+```
+project.json                              id, name, share_originals, format version
+coders/<id>.json                          a person's name
+sources/<id>/content.txt                  frozen text
+sources/<id>/source.json                  title, hash, page starts, provenance
+sources/<id>/original.pdf                 only if the project shares originals
+codes/<id>.json                           name, definition, colour, parent
+codings/<source>/<coder>/<id>.json        one coded passage: code, start, end, quote
+.strand/                                  this computer only; ignored by git
+```
+
+All ids are random UUIDs, so two people never create the same file. JSON is
+indented by two spaces and ends with a newline. `.gitattributes` contains
+`* -text` so that git never converts line endings.
+
+## Frozen text
+
+`content.txt` is UTF-8, NFC-normalised, with `\n` line endings, and never
+changes. `source.json` holds its SHA-256. The hash is checked whenever the text
+is read, and a sync is refused if a frozen source was altered.
+
+`start` and `end` count **Unicode code points**, not bytes or UTF-16 units, and
+`end` is exclusive. `quote` repeats the passage so a coding can be understood,
+or relocated, without the offsets.
+
+## Merging
+
+Git's line-based merge is not used. Files are compared whole against the last
+shared version:
+
+| Situation | Result |
+|---|---|
+| Only one person changed a file | That change is taken |
+| Both changed different fields of a code | Both changes are taken |
+| Both changed the same field differently | The user chooses; the choice is recorded in the history |
+| Deleted by one, changed by the other | Kept |
+| Code deleted by one, used or given sub-codes by the other | Kept |
+| Two codes moved underneath each other | One goes back to the top level |
+| Two new codes with the same name | Both kept, and pointed out |
+
+Nothing on disk or in the shared location changes until every choice is made.
+
+## Changes to this format
+
+Add a field freely if older versions can ignore it, but note that merging
+preserves unknown fields while editing a code in an older version drops them.
+Anything else needs a higher `format` number, which older versions refuse to open.
