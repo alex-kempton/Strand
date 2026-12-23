@@ -31,7 +31,7 @@ fn team() -> Team {
     let shared = dir.path().join("shared");
     fs::create_dir(&shared).unwrap();
     let ana = Project::create(&dir.path().join("ana"), "Study", "Ana").unwrap();
-    let source = ana.add_source(page("I never felt safe there."), Some(b"%PDF secret")).unwrap();
+    let source = ana.add_source(page("I never felt safe there."), Some(b"%PDF-1.4 secret")).unwrap();
     ana.connect(shared.to_str().unwrap()).unwrap();
     sync(&ana);
     let ben =
@@ -71,7 +71,7 @@ fn code(p: &Project, id: Uuid) -> Code {
 /// Everything both people should agree on.
 fn shared_view(p: &Project) -> String {
     let s = p.snapshot().unwrap();
-    serde_json::to_string(&(s.project, s.coders, s.sources, s.codes, s.codings)).unwrap()
+    serde_json::to_string(&(s.project, s.coders, s.sources, s.codes, s.codings, s.memos)).unwrap()
 }
 
 fn assert_converged(t: &Team) {
@@ -288,7 +288,7 @@ fn tampering_with_plain_git_is_refused_by_colleagues() {
 fn originals_and_identity_stay_off_the_shared_copy() {
     let t = team();
     let local = t.path("ana").join(format!(".strand/originals/{}.pdf", t.source.id));
-    assert_eq!(fs::read(local).unwrap(), b"%PDF secret");
+    assert_eq!(fs::read(local).unwrap(), b"%PDF-1.4 secret");
     assert!(!t.path("ben").join(".strand/originals").exists());
     let repo = git2::Repository::open_bare(t.path("shared")).unwrap();
     repo.odb()
@@ -333,6 +333,100 @@ fn offsets_count_code_points() {
     let s = t.ana.add_source(page("😀 e\u{301}t\u{e9} fine"), None).unwrap();
     let c = t.ana.add_code("X", RED, None).unwrap();
     t.ana.add_coding(s.id, c.id, 2, 5, "\u{e9}t\u{e9}").unwrap();
+}
+
+fn memo(p: &Project, id: Uuid) -> Memo {
+    p.snapshot().unwrap().memos.into_iter().find(|m| m.info.id == id).expect("memo exists")
+}
+
+/// Ana and Ben both have a memo of three paragraphs.
+fn team_with_memo() -> (Team, Memo) {
+    let t = team();
+    let m = t.ana.add_memo("Ideas", "one\n\ntwo\n\nthree").unwrap();
+    sync(&t.ana);
+    sync(&t.ben);
+    (t, m)
+}
+
+#[test]
+fn edits_to_different_paragraphs_of_a_memo_combine() {
+    let (t, m) = team_with_memo();
+    t.ana.update_memo(m.info.id, "Ideas", "ONE\n\ntwo\n\nthree", &m.text).unwrap();
+    t.ben.update_memo(m.info.id, "Better ideas", "one\n\ntwo\n\nTHREE", &m.text).unwrap();
+    sync(&t.ana);
+    sync(&t.ben);
+    sync(&t.ana);
+    assert_converged(&t);
+    let merged = memo(&t.ana, m.info.id);
+    assert_eq!(merged.text, "ONE\n\ntwo\n\nTHREE\n");
+    assert_eq!(merged.info.title, "Better ideas");
+}
+
+#[test]
+fn clashing_memo_edits_can_all_be_kept() {
+    for (take, expected) in [
+        (Side::Mine, "one\n\nBEN\n\nthree\n"),
+        (Side::Theirs, "one\n\nANA\n\nthree\n"),
+        (Side::Both, "one\n\nBEN\nANA\n\nthree\n"),
+    ] {
+        let (t, m) = team_with_memo();
+        t.ana.update_memo(m.info.id, "Ideas", "one\n\nANA\n\nthree", &m.text).unwrap();
+        t.ben.update_memo(m.info.id, "Ideas", "one\n\nBEN\n\nthree", &m.text).unwrap();
+        sync(&t.ana);
+        let found = conflicts(&t.ben);
+        assert!(found[0].can_keep_both);
+        assert_eq!(found[0].subject, "Memo \u{201c}Ideas\u{201d}");
+        t.ben.sync(None, &[answer(&found[0], take)]).unwrap();
+        sync(&t.ana);
+        assert_converged(&t);
+        assert_eq!(memo(&t.ana, m.info.id).text, expected);
+        assert!(t.ana.history(Some(m.info.id), 9).unwrap()[0].message.contains("kept"));
+    }
+}
+
+#[test]
+fn a_memo_deleted_by_one_and_edited_by_the_other_survives() {
+    for rename in [true, false] {
+        let (t, m) = team_with_memo();
+        t.ana.delete_memo(m.info.id).unwrap();
+        let (title, text) = if rename { ("New", m.text.as_str()) } else { ("Ideas", "new") };
+        t.ben.update_memo(m.info.id, title, text, &m.text).unwrap();
+        sync(&t.ana);
+        assert_eq!(sync(&t.ben).len(), 1);
+        sync(&t.ana);
+        assert_converged(&t);
+        assert_eq!(memo(&t.ana, m.info.id).info.title, title);
+    }
+}
+
+#[test]
+fn saving_a_memo_never_overwrites_what_a_sync_brought() {
+    let (t, m) = team_with_memo();
+    t.ana.update_memo(m.info.id, "Ideas", "ONE\n\ntwo\n\nthree", &m.text).unwrap();
+    sync(&t.ana);
+    sync(&t.ben);
+    // Ben was still typing in the old version when the sync finished.
+    t.ben.update_memo(m.info.id, "Ideas", "one\n\ntwo\n\nTHREE", &m.text).unwrap();
+    assert_eq!(memo(&t.ben, m.info.id).text, "ONE\n\ntwo\n\nTHREE\n");
+    t.ben.update_memo(m.info.id, "Ideas", "uno\n\ntwo\n\nthree", &m.text).unwrap();
+    let text = memo(&t.ben, m.info.id).text;
+    assert!(text.contains("uno") && text.contains("ONE"), "{text}");
+}
+
+#[test]
+fn one_spell_of_writing_is_one_history_entry() {
+    let (t, m) = team_with_memo();
+    let id = m.info.id;
+    let a = t.ana.update_memo(id, "Ideas", "a", &m.text).unwrap();
+    let b = t.ana.update_memo(id, "Ideas", "ab", &a.text).unwrap();
+    assert_eq!(t.ana.history(Some(id), 9).unwrap().len(), 2);
+    // Once shared, history is never rewritten.
+    sync(&t.ana);
+    t.ana.update_memo(id, "Ideas", "abc", &b.text).unwrap();
+    assert_eq!(t.ana.history(Some(id), 9).unwrap().len(), 3);
+    sync(&t.ana);
+    sync(&t.ben);
+    assert_converged(&t);
 }
 
 #[test]

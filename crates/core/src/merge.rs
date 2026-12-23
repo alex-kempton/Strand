@@ -6,12 +6,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use git2::{ObjectType, Oid, Repository, Tree, TreeWalkMode, TreeWalkResult};
+use git2::{FileFavor, MergeFileInput, MergeFileOptions, ObjectType, Oid, Repository, Tree, TreeWalkMode, TreeWalkResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::error::{msg, Error, Result};
+use crate::check::{kind, Kind};
 use crate::model::{Code, CodingFile};
 use crate::project::to_json;
 
@@ -28,6 +29,8 @@ pub struct Conflict {
     pub mine: Value,
     pub theirs: Value,
     pub their_name: String,
+    /// For memos: both versions can be kept, one after the other.
+    pub can_keep_both: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -35,6 +38,7 @@ pub struct Conflict {
 pub enum Side {
     Mine,
     Theirs,
+    Both,
 }
 
 /// The user's answer to a `Conflict`. It repeats both values so that an
@@ -99,15 +103,16 @@ pub(crate) fn merge(
         } else {
             match (o, t) {
                 (Some(o), Some(t)) => {
-                    let ctx = Fields { repo, path, resolutions, their_name: &their_name };
+                    let ctx = Fields { repo, path, ours, resolutions, their_name: &their_name };
                     Some(ctx.merge_file(b.copied(), *o, *t, &mut out)?)
                 }
                 // One side deleted it, the other changed it: keep the change.
                 (kept, other) => {
                     let id = *kept.or(other).expect("one side has the file");
+                    let files = if kept.is_some() { ours } else { theirs };
                     out.notices.push(format!(
                         "{} was deleted by one person and changed by another, so it was kept.",
-                        subject(repo, path, id)
+                        subject(repo, files, path, id)
                     ));
                     Some(id)
                 }
@@ -126,6 +131,7 @@ pub(crate) fn merge(
 struct Fields<'a, F> {
     repo: &'a Repository,
     path: &'a str,
+    ours: &'a Files,
     resolutions: &'a [Resolution],
     their_name: &'a F,
 }
@@ -138,6 +144,9 @@ impl<F: Fn(&str) -> String> Fields<'_, F> {
         theirs: Oid,
         out: &mut Merged,
     ) -> Result<Oid> {
+        if let Some(Kind::MemoText(_)) = kind(self.path) {
+            return self.merge_memo(base, ours, theirs, out);
+        }
         let (Some(mine), Some(other)) = (object(self.repo, ours)?, object(self.repo, theirs)?)
         else {
             // Not JSON (for example a README someone added): choose one whole.
@@ -161,7 +170,7 @@ impl<F: Fn(&str) -> String> Fields<'_, F> {
             } else {
                 let show = |v: Option<&Value>| v.cloned().unwrap_or(Value::Null);
                 match self.choose(Some(key), ours, show(m), show(t), out) {
-                    Side::Mine => m,
+                    Side::Mine | Side::Both => m,
                     Side::Theirs => t,
                 }
             };
@@ -172,6 +181,30 @@ impl<F: Fn(&str) -> String> Fields<'_, F> {
         Ok(self.repo.blob(&to_json(&merged)?)?)
     }
 
+    /// Edits to different paragraphs combine; the rest is up to the user.
+    fn merge_memo(
+        &self,
+        base: Option<Oid>,
+        ours: Oid,
+        theirs: Oid,
+        out: &mut Merged,
+    ) -> Result<Oid> {
+        let read = |id: Oid| -> Result<String> {
+            Ok(String::from_utf8_lossy(self.repo.find_blob(id)?.content()).into_owned())
+        };
+        let base = base.map(read).transpose()?.unwrap_or_default();
+        let (mine, other) = (read(ours)?, read(theirs)?);
+        let merged = match merge_text(&base, &mine, &other)? {
+            Some(merged) => merged,
+            None => match self.choose(None, ours, mine.clone().into(), other.clone().into(), out) {
+                Side::Mine => return Ok(ours),
+                Side::Theirs => return Ok(theirs),
+                Side::Both => keep_both(&base, &mine, &other)?,
+            },
+        };
+        Ok(self.repo.blob(merged.as_bytes())?)
+    }
+
     fn choose(
         &self,
         field: Option<&str>,
@@ -180,23 +213,27 @@ impl<F: Fn(&str) -> String> Fields<'_, F> {
         theirs: Value,
         out: &mut Merged,
     ) -> Side {
+        let can_keep_both = matches!(kind(self.path), Some(Kind::MemoText(_)));
         let answer = self.resolutions.iter().find(|r| {
             r.path == self.path
                 && r.field.as_deref() == field
                 && r.mine == mine
                 && r.theirs == theirs
+                && (r.take != Side::Both || can_keep_both)
         });
-        let subject = subject(self.repo, self.path, ours);
+        let subject = subject(self.repo, self.ours, self.path, ours);
         let their_name = (self.their_name)(self.path);
         if let Some(answer) = answer {
             let what = match field {
                 Some("parent") => "place in the tree",
                 Some(field) => field,
+                None if can_keep_both => "text",
                 None => "version",
             };
             let kept = match answer.take {
                 Side::Mine => format!("kept their own {what} over {their_name}'s"),
                 Side::Theirs => format!("kept {their_name}'s {what} over their own"),
+                Side::Both => format!("kept both their own {what} and {their_name}'s"),
             };
             out.decisions.push((self.path.to_string(), format!("{subject}: {kept}")));
             return answer.take;
@@ -208,9 +245,34 @@ impl<F: Fn(&str) -> String> Fields<'_, F> {
             mine,
             theirs,
             their_name,
+            can_keep_both,
         });
         Side::Mine
     }
+}
+
+/// Combine two edits of one text, or `None` if they touch the same place.
+pub(crate) fn merge_text(base: &str, mine: &str, theirs: &str) -> Result<Option<String>> {
+    merge_lines(base, mine, theirs, FileFavor::Normal)
+}
+
+/// Combine two edits, keeping both versions wherever they clash.
+pub(crate) fn keep_both(base: &str, mine: &str, theirs: &str) -> Result<String> {
+    Ok(merge_lines(base, mine, theirs, FileFavor::Union)?.unwrap_or_else(|| format!("{mine}{theirs}")))
+}
+
+fn merge_lines(base: &str, mine: &str, theirs: &str, favor: FileFavor) -> Result<Option<String>> {
+    fn input(text: &str) -> MergeFileInput<'_> {
+        let mut input = MergeFileInput::new();
+        input.content(text.as_bytes());
+        input
+    }
+    let mut options = MergeFileOptions::new();
+    options.favor(favor);
+    let merged = git2::merge_file(&input(base), &input(mine), &input(theirs), Some(&mut options))?;
+    Ok(merged
+        .is_automergeable()
+        .then(|| String::from_utf8_lossy(merged.content()).into_owned()))
 }
 
 /// Fix combinations that are fine file by file but broken as a project.
@@ -235,12 +297,26 @@ fn repair(repo: &Repository, ours: &Files, theirs: &Files, out: &mut Merged) -> 
             if let Some(blob) = from_either(&path) {
                 out.notices.push(format!(
                     "{} was deleted by one person but used by another, so it was kept.",
-                    subject(repo, &path, blob)
+                    subject(repo, ours, &path, blob)
                 ));
                 out.files.insert(path, blob);
             }
         }
     }
+
+    // A memo one person deleted while someone else was editing half of it.
+    let halves: Vec<(String, Oid)> = out
+        .files
+        .keys()
+        .filter_map(|path| match kind(path)? {
+            Kind::MemoInfo(id) => Some(format!("memos/{id}/text.md")),
+            Kind::MemoText(id) => Some(format!("memos/{id}/memo.json")),
+            _ => None,
+        })
+        .filter(|other| !out.files.contains_key(other))
+        .filter_map(|other| from_either(&other).map(|blob| (other, blob)))
+        .collect();
+    out.files.extend(halves);
 
     let mut codes = BTreeMap::new();
     for (path, id) in out.files.iter().filter(|(p, _)| is_code(p)) {
@@ -329,14 +405,20 @@ fn parse<T: serde::de::DeserializeOwned>(
 }
 
 /// A readable name for a file, e.g. `Code “Trust”`.
-fn subject(repo: &Repository, path: &str, id: Oid) -> String {
+fn subject(repo: &Repository, files: &Files, path: &str, id: Oid) -> String {
+    // A memo's title is in the file beside its text.
+    let id = match kind(path) {
+        Some(Kind::MemoText(memo)) => *files.get(&format!("memos/{memo}/memo.json")).unwrap_or(&id),
+        _ => id,
+    };
     let name = object(repo, id)
         .ok()
         .flatten()
-        .and_then(|o| o.get("name").and_then(Value::as_str).map(String::from));
+        .and_then(|o| o.get("name").or(o.get("title")).and_then(Value::as_str).map(String::from));
     match (path.split('/').next(), name) {
         (Some("codes"), Some(name)) => format!("Code \u{201c}{name}\u{201d}"),
         (Some("coders"), Some(name)) => format!("Coder \u{201c}{name}\u{201d}"),
+        (Some("memos"), Some(name)) => format!("Memo \u{201c}{name}\u{201d}"),
         (Some("project.json"), _) => "The project".into(),
         (Some("codings"), _) => "A coded passage".into(),
         _ => path.to_string(),

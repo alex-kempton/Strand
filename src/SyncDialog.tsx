@@ -39,7 +39,7 @@ export function SyncDialog(props: {
   const [allowed, setAllowed] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [choices, setChoices] = useState<Record<number, "mine" | "theirs">>({});
+  const [choices, setChoices] = useState<Record<number, "mine" | "theirs" | "both">>({});
 
   const sync = useCallback(
     async (creds: Credentials | null, resolutions: Resolution[]) => {
@@ -183,7 +183,7 @@ export function SyncDialog(props: {
               {c.subject}
               {c.field && `: ${FIELDS[c.field] ?? c.field}`}
             </legend>
-            {(["mine", "theirs"] as const).map((side) => (
+            {(c.can_keep_both ? (["both", "mine", "theirs"] as const) : (["mine", "theirs"] as const)).map((side) => (
               <label key={side} className="option">
                 <input
                   type="radio"
@@ -193,8 +193,10 @@ export function SyncDialog(props: {
                   onChange={() => setChoices({ ...choices, [i]: side })}
                 />
                 <span>
-                  <small>{side === "mine" ? "Yours" : c.their_name}</small>
-                  <span className="version">{show(c, c[side])}</span>
+                  <small>{side === "mine" ? "Yours" : side === "theirs" ? c.their_name : null}</small>
+                  <span className="version">
+                    {side === "both" ? "Keep both, one after the other where they differ" : show(c, c[side])}
+                  </span>
                 </span>
               </label>
             ))}

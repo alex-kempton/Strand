@@ -12,7 +12,7 @@ use uuid::Uuid;
 #[derive(Default)]
 struct App {
     project: Option<Project>,
-    /// The PDF being imported, until its text is frozen or abandoned.
+    /// The file being imported, until its text is frozen or abandoned.
     pending_original: Option<Vec<u8>>,
     /// Sign-in details, kept in memory only.
     creds: Option<Credentials>,
@@ -196,7 +196,7 @@ fn restore_sources(app: Shared) -> Reply<()> {
     Ok(lock(&app).project()?.restore_sources()?)
 }
 
-/// Receives the PDF as raw bytes, which is far quicker than JSON.
+/// Receives the original file as raw bytes, which is far quicker than JSON.
 #[tauri::command(async)]
 fn hold_original(app: Shared, request: Request) -> Reply<()> {
     let InvokeBody::Raw(bytes) = request.body() else {
@@ -262,8 +262,35 @@ fn remove_coding(app: Shared, source: Uuid, id: Uuid) -> Reply<Snapshot> {
 }
 
 #[tauri::command(async)]
-fn history(app: Shared, code: Option<Uuid>) -> Reply<Vec<HistoryEntry>> {
-    Ok(lock(&app).project()?.history(code, 300)?)
+fn add_memo(app: Shared, title: String, text: String) -> Reply<(Uuid, Snapshot)> {
+    let app = lock(&app);
+    let memo = app.project()?.add_memo(&title, &text)?;
+    Ok((memo.info.id, app.project()?.snapshot()?))
+}
+
+#[tauri::command(async)]
+fn update_memo(
+    app: Shared,
+    id: Uuid,
+    title: String,
+    text: String,
+    before: String,
+) -> Reply<Snapshot> {
+    let app = lock(&app);
+    app.project()?.update_memo(id, &title, &text, &before)?;
+    Ok(app.project()?.snapshot()?)
+}
+
+#[tauri::command(async)]
+fn delete_memo(app: Shared, id: Uuid) -> Reply<Snapshot> {
+    let app = lock(&app);
+    app.project()?.delete_memo(id)?;
+    Ok(app.project()?.snapshot()?)
+}
+
+#[tauri::command(async)]
+fn history(app: Shared, item: Option<Uuid>) -> Reply<Vec<HistoryEntry>> {
+    Ok(lock(&app).project()?.history(item, 300)?)
 }
 
 #[tauri::command(async)]
@@ -314,6 +341,9 @@ pub fn run() {
             delete_code,
             add_coding,
             remove_coding,
+            add_memo,
+            update_memo,
+            delete_memo,
             history,
             connect,
             sync

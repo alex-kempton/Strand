@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Run } from "./App";
 import { api, type Snapshot } from "./api";
 import { joinLines, removeRepeated, replaceAll } from "./cleanup";
+import { readFile } from "./files";
 import { EXTRACTOR, extractPages, openPdf, renderPage, type PDFDocumentProxy } from "./pdf";
 import { Dialog } from "./ui";
 
@@ -13,13 +14,14 @@ export function Importer(props: {
 }) {
   const { file, run } = props;
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [extractor, setExtractor] = useState(EXTRACTOR);
   const [pages, setPages] = useState<string[]>([]);
   const [undo, setUndo] = useState<string[][]>([]);
   const [page, setPage] = useState(0);
-  const [title, setTitle] = useState(file.name.replace(/\.pdf$/i, ""));
+  const [title, setTitle] = useState(file.name.replace(/\.[a-z0-9]{1,8}$/i, ""));
   const [find, setFind] = useState("");
   const [replacement, setReplacement] = useState("");
-  const [note, setNote] = useState("Reading the PDF…");
+  const [note, setNote] = useState("Reading the file…");
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -28,6 +30,25 @@ export function Importer(props: {
     let opened: PDFDocumentProxy | undefined;
     void run(async () => {
       const bytes = new Uint8Array(await file.arrayBuffer());
+      const read = readFile(bytes);
+      if (read.kind === "unsupported") {
+        setNote(read.why);
+        return;
+      }
+      if (read.kind === "text") {
+        await api.holdOriginal(bytes);
+        if (!current) return;
+        setExtractor(`text file (${read.encoding})`);
+        setPages([read.text.replace(/\r\n?/g, "\n")]);
+        setNote(
+          !read.text.trim()
+            ? "This file is empty."
+            : read.encoding === "windows-1252"
+              ? "This is an older kind of text file. Check that accented letters look right."
+              : "Check the text, and replace any names, before you freeze it.",
+        );
+        return;
+      }
       try {
         opened = await openPdf(bytes);
       } catch (e) {
@@ -62,7 +83,7 @@ export function Importer(props: {
 
   const freeze = async () => {
     setBusy(true);
-    const result = await run(() => api.freezeSource({ title, pages, extractor: EXTRACTOR }));
+    const result = await run(() => api.freezeSource({ title, pages, extractor }));
     setBusy(false);
     setConfirming(false);
     if (result) props.onFrozen(...result);
@@ -87,8 +108,7 @@ export function Importer(props: {
         </button>
       </header>
       <div className="tools">
-        <button
-          disabled={!pdf}
+        {pdf && <button
           onClick={() => {
             const { pages: next, removed } = removeRepeated(pages);
             const shown = [...new Set(removed)].slice(0, 3).map((r) => `“${r}”`).join(", ");
@@ -97,8 +117,11 @@ export function Importer(props: {
           }}
         >
           Remove headers and page numbers
-        </button>
-        <button disabled={!pdf} onClick={() => change(pages.map(joinLines), "Joined broken lines.")}>
+        </button>}
+        <button
+          disabled={!pages.length}
+          onClick={() => change(pages.map(joinLines), "Joined broken lines.")}
+        >
           Join broken lines
         </button>
         <form
@@ -122,7 +145,7 @@ export function Importer(props: {
             value={replacement}
             onChange={(e) => setReplacement(e.target.value)}
           />
-          <button disabled={!pdf}>Replace everywhere</button>
+          <button disabled={!pages.length}>Replace everywhere</button>
         </form>
         <button
           disabled={undo.length === 0}
@@ -138,19 +161,19 @@ export function Importer(props: {
       <p className="note" role="status">
         {note}
       </p>
-      {pdf && (
+      {pages.length > 0 && (
         <>
-          <div className="compare">
-            <PageImage pdf={pdf} page={page + 1} />
+          <div className={pdf ? "compare" : "compare text-only"}>
+            {pdf && <PageImage pdf={pdf} page={page + 1} />}
             <textarea
               key={page}
-              aria-label={`Text of page ${page + 1}`}
+              aria-label={pdf ? `Text of page ${page + 1}` : "Text"}
               value={pages[page]}
               onFocus={() => setUndo((u) => (u.at(-1) === pages ? u : [...u, pages]))}
               onChange={(e) => setPages(pages.map((p, i) => (i === page ? e.target.value : p)))}
             />
           </div>
-          <footer>
+          {pdf && <footer>
             <button disabled={page === 0} onClick={() => setPage(page - 1)}>
               Previous page
             </button>
@@ -160,7 +183,7 @@ export function Importer(props: {
             <button disabled={page === pages.length - 1} onClick={() => setPage(page + 1)}>
               Next page
             </button>
-          </footer>
+          </footer>}
         </>
       )}
       {confirming && (

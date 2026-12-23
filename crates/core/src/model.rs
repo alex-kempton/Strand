@@ -47,6 +47,23 @@ pub struct Code {
     pub parent: Option<Uuid>,
 }
 
+/// `memos/<id>/memo.json`. The text is in `text.md` beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoInfo {
+    pub id: Uuid,
+    pub title: String,
+    pub created_by: Uuid,
+    pub created_at: String,
+}
+
+/// Memos are the researchers' own writing, so unlike sources they stay editable.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Memo {
+    #[serde(flatten)]
+    pub info: MemoInfo,
+    pub text: String,
+}
+
 /// `codings/<source>/<coder>/<id>.json`. Source and coder come from the path.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CodingFile {
@@ -77,6 +94,7 @@ pub struct Snapshot {
     pub sources: Vec<Source>,
     pub codes: Vec<Code>,
     pub codings: Vec<Coding>,
+    pub memos: Vec<Memo>,
     pub remote: Option<String>,
     /// Changes recorded here that have not been shared yet.
     pub unsynced: usize,

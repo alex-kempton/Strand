@@ -30,6 +30,13 @@ export interface Coding {
   quote: string;
   created_at: string;
 }
+export interface Memo {
+  id: string;
+  title: string;
+  created_by: string;
+  created_at: string;
+  text: string;
+}
 export interface Snapshot {
   path: string;
   project: { id: string; name: string };
@@ -38,6 +45,7 @@ export interface Snapshot {
   sources: Source[];
   codes: Code[];
   codings: Coding[];
+  memos: Memo[];
   remote: string | null;
   unsynced: number;
 }
@@ -59,9 +67,10 @@ export interface Conflict {
   mine: unknown;
   theirs: unknown;
   their_name: string;
+  can_keep_both: boolean;
 }
 export type Resolution = Pick<Conflict, "path" | "field" | "mine" | "theirs"> & {
-  take: "mine" | "theirs";
+  take: "mine" | "theirs" | "both";
 };
 export type SyncOutcome =
   | { status: "done"; received: number; sent: number; notices: string[] }
@@ -105,7 +114,11 @@ export const api = {
     invoke<Snapshot>("add_coding", { source, code, start, end, quote }),
   removeCoding: (source: string, id: string) =>
     invoke<Snapshot>("remove_coding", { source, id }),
-  history: (code: string | null) => invoke<HistoryEntry[]>("history", { code }),
+  addMemo: (title: string, text: string) => invoke<[string, Snapshot]>("add_memo", { title, text }),
+  updateMemo: (id: string, title: string, text: string, before: string) =>
+    invoke<Snapshot>("update_memo", { id, title, text, before }),
+  deleteMemo: (id: string) => invoke<Snapshot>("delete_memo", { id }),
+  history: (item: string | null) => invoke<HistoryEntry[]>("history", { item }),
   connect: (target: string) => invoke<Snapshot>("connect", { target }),
   sync: (creds: Credentials | null, resolutions: Resolution[]) =>
     invoke<[SyncOutcome, Snapshot]>("sync", { creds, resolutions }),

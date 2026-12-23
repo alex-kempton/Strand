@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use crate::check::{check_format, kind, same_settings, valid_colour, Kind};
 use crate::error::{msg, Error, Result};
-use crate::freeze::{join_pages, sha256_hex};
+use crate::freeze::{join_pages, plain, sha256_hex};
+use crate::merge::{keep_both, merge_text};
 use crate::model::*;
 
 pub(crate) const BRANCH: &str = "refs/heads/main";
@@ -143,6 +144,7 @@ impl Project {
             sources,
             codes,
             codings,
+            memos: self.memos()?,
             remote: self.remote_url(),
             unsynced: self.unsynced()?,
         })
@@ -173,31 +175,33 @@ impl Project {
         Ok(())
     }
 
-    /// Newest first. With `code`, only changes to that code itself.
-    pub fn history(&self, code: Option<Uuid>, limit: usize) -> Result<Vec<HistoryEntry>> {
+    /// Newest first. With `item`, only changes to that code or memo itself.
+    pub fn history(&self, item: Option<Uuid>, limit: usize) -> Result<Vec<HistoryEntry>> {
         let mut walk = self.repo.revwalk()?;
         walk.set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)?;
         walk.push_head()?;
-        let path = code.map(|id| PathBuf::from(format!("codes/{id}.json")));
+        let paths = item.map(|id| {
+            [format!("codes/{id}.json"), format!("memos/{id}/memo.json"), format!("memos/{id}/text.md")]
+        });
         let mut entries = Vec::new();
         for oid in walk {
             let commit = self.repo.find_commit(oid?)?;
             let message = String::from_utf8_lossy(commit.message_bytes()).into_owned();
             if commit.parent_count() > 1 {
-                let relevant = match code {
-                    Some(id) => message.contains(&format!("Decided: codes/{id}.json")),
+                let relevant = match &paths {
+                    Some(paths) => paths.iter().any(|p| message.contains(&format!("Decided: {p}"))),
                     None => message != crate::sync::MERGE_MESSAGE,
                 };
                 if !relevant {
                     continue;
                 }
-            } else if let Some(path) = &path {
-                let after = entry_id(&commit.tree()?, path);
-                let before = match commit.parent(0) {
-                    Ok(p) => entry_id(&p.tree()?, path),
-                    Err(_) => None,
-                };
-                if before == after {
+            } else if let Some(paths) = &paths {
+                let after = commit.tree()?;
+                let before = commit.parent(0).ok().map(|p| p.tree()).transpose()?;
+                let changed = paths.iter().map(Path::new).any(|path| {
+                    entry_id(&after, path) != before.as_ref().and_then(|t| entry_id(t, path))
+                });
+                if !changed {
                     continue;
                 }
             }
@@ -251,7 +255,7 @@ impl Project {
         let title = required(&new.title, "a title")?;
         let (text, pages) = join_pages(&new.pages);
         if text.trim().is_empty() {
-            return msg("There is no text to freeze. If this is a scanned PDF, it needs OCR first.");
+            return msg("There is no text to freeze.");
         }
         let id = Uuid::new_v4();
         let dir = format!("sources/{id}");
@@ -271,10 +275,122 @@ impl Project {
         self.write(&paths[1], &to_json(&source)?)?;
         if let Some(bytes) = original {
             // Stays on this computer: it may hold details removed from the text.
-            self.write(&format!("{LOCAL}/originals/{id}.pdf"), bytes)?;
+            let extension = if bytes.starts_with(b"%PDF-") { "pdf" } else { "txt" };
+            self.write(&format!("{LOCAL}/originals/{id}.{extension}"), bytes)?;
         }
         self.commit(&[&paths[0], &paths[1]], &format!("Added source \u{201c}{}\u{201d}", source.title))?;
         Ok(source)
+    }
+
+    // ---- memos ---------------------------------------------------------
+
+    fn memos(&self) -> Result<Vec<Memo>> {
+        let mut memos = Vec::new();
+        for id in self.subdirs("memos")? {
+            let dir = self.root.join(format!("memos/{id}"));
+            // Git leaves nothing behind for a deleted memo, but another program may.
+            if dir.join("memo.json").exists() {
+                memos.push(self.memo(id)?);
+            }
+        }
+        memos.sort_by_key(|m| (m.info.title.to_lowercase(), m.info.id));
+        Ok(memos)
+    }
+
+    fn memo(&self, id: Uuid) -> Result<Memo> {
+        let text = fs::read(self.root.join(format!("memos/{id}/text.md")))?;
+        Ok(Memo {
+            info: self.read(&format!("memos/{id}/memo.json"))?,
+            text: String::from_utf8_lossy(&text).into_owned(),
+        })
+    }
+
+    pub fn add_memo(&self, title: &str, text: &str) -> Result<Memo> {
+        let me = self.require_me()?;
+        let info = MemoInfo {
+            id: Uuid::new_v4(),
+            title: required(title, "a title")?,
+            created_by: me.id,
+            created_at: now()?,
+        };
+        let memo = Memo { info, text: memo_text(text) };
+        self.save_memo(&memo, &format!("Added memo \u{201c}{}\u{201d}", memo.info.title))?;
+        Ok(memo)
+    }
+
+    /// `before` is the text the user started from. If the memo has changed
+    /// since (a sync can do that), both sets of edits are kept.
+    pub fn update_memo(&self, id: Uuid, title: &str, text: &str, before: &str) -> Result<Memo> {
+        self.require_me()?;
+        let old = self.memo(id).map_err(|_| Error::Message("That memo no longer exists.".into()))?;
+        let mut new = old.clone();
+        new.info.title = required(title, "a title")?;
+        let (text, before) = (memo_text(text), memo_text(before));
+        new.text = if text == before {
+            old.text.clone()
+        } else if old.text == before {
+            text
+        } else {
+            match merge_text(&before, &text, &old.text)? {
+                Some(merged) => merged,
+                None => keep_both(&before, &text, &old.text)?,
+            }
+        };
+        if new == old {
+            return Ok(new);
+        }
+        let message = if new.info.title != old.info.title {
+            format!(
+                "Memo \u{201c}{}\u{201d}: renamed it to \u{201c}{}\u{201d}",
+                old.info.title, new.info.title
+            )
+        } else {
+            format!("Edited memo \u{201c}{}\u{201d}", new.info.title)
+        };
+        // Saving happens while typing; one spell of writing is one entry.
+        self.undo_recent_edit(id, &message)?;
+        self.save_memo(&new, &message)?;
+        Ok(new)
+    }
+
+    pub fn delete_memo(&self, id: Uuid) -> Result<()> {
+        self.require_me()?;
+        let title = self.memo(id)?.info.title;
+        fs::remove_dir_all(self.root.join(format!("memos/{id}")))?;
+        let paths = [format!("memos/{id}/memo.json"), format!("memos/{id}/text.md")];
+        self.commit(&[&paths[0], &paths[1]], &format!("Deleted memo \u{201c}{title}\u{201d}"))
+    }
+
+    fn save_memo(&self, memo: &Memo, message: &str) -> Result<()> {
+        let paths =
+            [format!("memos/{}/memo.json", memo.info.id), format!("memos/{}/text.md", memo.info.id)];
+        self.write(&paths[0], &to_json(&memo.info)?)?;
+        self.write(&paths[1], memo.text.as_bytes())?;
+        self.commit(&[&paths[0], &paths[1]], message)
+    }
+
+    /// If the latest commit is the same person's unshared edit of this memo a
+    /// moment ago, step back over it so that the next commit replaces it.
+    /// Files on disk and the index are untouched.
+    fn undo_recent_edit(&self, id: Uuid, message: &str) -> Result<()> {
+        const SPELL: i64 = 10 * 60;
+        let head = self.repo.head()?.peel_to_commit()?;
+        if head.parent_count() != 1 || head.message().ok() != Some(message) {
+            return Ok(());
+        }
+        let age = time::OffsetDateTime::now_utc().unix_timestamp() - head.time().seconds();
+        let shared = match self.repo.refname_to_id(REMOTE_BRANCH) {
+            Ok(tip) => tip == head.id() || self.repo.graph_descendant_of(tip, head.id())?,
+            Err(_) => false,
+        };
+        let parent = head.parent(0)?;
+        let path = format!("memos/{id}/text.md");
+        let same_memo =
+            entry_id(&head.tree()?, Path::new(&path)) != entry_id(&parent.tree()?, Path::new(&path));
+        if (0..SPELL).contains(&age) && !shared && same_memo {
+            self.repo.reference(BRANCH, parent.id(), true, "continue editing")?;
+        }
+        Ok(())
     }
 
     // ---- codes ---------------------------------------------------------
@@ -558,6 +674,15 @@ pub(crate) fn create_private_dir(path: &Path) -> Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
+}
+
+/// Text files end with a newline, which also lets git compare their last line.
+fn memo_text(text: &str) -> String {
+    let mut text = plain(text);
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 pub(crate) fn entry_id(tree: &git2::Tree, path: &Path) -> Option<git2::Oid> {

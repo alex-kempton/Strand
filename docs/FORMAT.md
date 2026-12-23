@@ -9,7 +9,9 @@ sources/<id>/content.txt                  frozen text
 sources/<id>/source.json                  title, hash, page starts, provenance
 codes/<id>.json                           name, definition, colour, parent
 codings/<source>/<coder>/<id>.json        one coded passage: code, start, end, quote
-.strand/                                  this computer only, including original PDFs
+memos/<id>/memo.json                      title, who started it and when
+memos/<id>/text.md                        the memo itself, editable by everyone
+.strand/                                  this computer only, including original files
 ```
 
 All ids are random UUIDs, so two people never create the same file. JSON is
@@ -28,7 +30,7 @@ or relocated, without the offsets.
 
 ## Merging
 
-Git's line-based merge is not used. Files are compared whole against the last
+Git's line-based merge is used only for the text of memos. Other files are compared whole against the last
 shared version:
 
 | Situation | Result |
@@ -36,6 +38,8 @@ shared version:
 | Only one person changed a file | That change is taken |
 | Both changed different fields of a code | Both changes are taken |
 | Both changed the same field differently | The user chooses; the choice is recorded in the history |
+| Both edited different paragraphs of a memo | Both edits are combined |
+| Both edited the same paragraph of a memo | The user chooses one version, or keeps both |
 | Deleted by one, changed by the other | Kept |
 | Code deleted by one, used or given sub-codes by the other | Kept |
 | Two codes moved underneath each other | One goes back to the top level |

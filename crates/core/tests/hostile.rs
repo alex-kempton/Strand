@@ -9,7 +9,7 @@ use strand_core::*;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-const PDF: &[u8] = b"%PDF participant's real name";
+const PDF: &[u8] = b"%PDF-1.4 participant's real name";
 
 struct Scene {
     dir: TempDir,
@@ -138,7 +138,7 @@ fn original_pdfs_are_neither_sent_nor_accepted() {
 
 #[test]
 fn unexpected_files_are_refused() {
-    for path in [".STRAND/me.json", "sources/.gitattributes", "run.command", "codes/x.json", ".gitmodules"] {
+    for path in [".STRAND/me.json", "sources/.gitattributes", "run.command", "codes/x.json", ".gitmodules", "memos/x/run.sh"] {
         scene().assert_refused(&[(path, "x")]);
     }
 }
@@ -153,6 +153,12 @@ fn damaged_or_mislabelled_data_is_refused() {
     scene().assert_refused(&[(&path, "not json")]);
     scene().assert_refused(&[(&path, &code(Uuid::new_v4(), "#aa3333"))]);
     scene().assert_refused(&[(&path, &code(id, "url(https://evil.example/x)"))]);
+}
+
+#[test]
+fn half_a_memo_is_refused() {
+    let id = Uuid::new_v4();
+    scene().assert_refused(&[(&format!("memos/{id}/text.md"), "x")]);
 }
 
 #[test]

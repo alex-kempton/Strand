@@ -2,8 +2,9 @@
 
 An app for Mac, Linux and iPad for coding qualitative texts together. *Strand is a working title.*
 
-- **Import** a PDF: its text is extracted, you check and anonymise it, then freeze it.
+- **Add sources** from PDFs or text files: you check and anonymise the text, then freeze it.
 - **Code** passages, and see everything gathered under a code.
+- **Write memos** about your thinking. They stay editable, and every version is kept.
 - **Sync** through any git server or a shared folder, without needing to know git.
   Each person's coding is kept separately. If two people change the same thing
   about a code, Strand asks which version to keep and records the answer.
@@ -16,7 +17,7 @@ Status: early prototype. Don't rely on it as the only copy of real data.
 
 **What Strand does**
 
-- Original PDFs are never shared. A copy stays in the hidden `.strand` folder on
+- Original files are never shared. A copy stays in the hidden `.strand` folder on
   the computer that imported them.
 - Only files belonging to the project format are sent. Other files you put in
   the project folder stay on your computer.

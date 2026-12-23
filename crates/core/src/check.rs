@@ -30,6 +30,8 @@ pub(crate) enum Kind {
     Code(Uuid),
     SourceInfo(Uuid),
     SourceText(Uuid),
+    MemoInfo(Uuid),
+    MemoText(Uuid),
     Coding { source: Uuid, coder: Uuid, id: Uuid },
 }
 
@@ -49,6 +51,8 @@ pub(crate) fn kind(path: &str) -> Option<Kind> {
         ["codes", file] => Kind::Code(json(file)?),
         ["sources", dir, "source.json"] => Kind::SourceInfo(id(dir)?),
         ["sources", dir, "content.txt"] => Kind::SourceText(id(dir)?),
+        ["memos", dir, "memo.json"] => Kind::MemoInfo(id(dir)?),
+        ["memos", dir, "text.md"] => Kind::MemoText(id(dir)?),
         ["codings", source, coder, file] => {
             Kind::Coding { source: id(source)?, coder: id(coder)?, id: json(file)? }
         }
@@ -117,6 +121,14 @@ pub(crate) fn check_project(repo: &Repository, files: &Files) -> Result<ProjectI
             }
             Some(Kind::SourceText(id)) => {
                 files.contains_key(&format!("sources/{id}/source.json"))
+            }
+            Some(Kind::MemoInfo(id)) => {
+                json::<MemoInfo>(repo, path, *blob)?.id == id
+                    && files.contains_key(&format!("memos/{id}/text.md"))
+            }
+            Some(Kind::MemoText(id)) => {
+                String::from_utf8(read(repo, path, *blob, MAX_TEXT)?).is_ok()
+                    && files.contains_key(&format!("memos/{id}/memo.json"))
             }
             Some(Kind::Note | Kind::Project | Kind::Coding { .. }) => true,
         };

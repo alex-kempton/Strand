@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, asFailure, type HistoryEntry, type Kept, type Snapshot } from "./api";
 import { CodeTree } from "./CodeTree";
 import { CodeView } from "./CodeView";
+import { TEXT_FILES } from "./files";
 import { Importer } from "./Importer";
+import { MemoView } from "./MemoView";
 import { Reader } from "./Reader";
 import { SyncDialog } from "./SyncDialog";
 import { Dialog, when } from "./ui";
@@ -11,6 +13,7 @@ import { Join, Welcome } from "./Welcome";
 export type View =
   | { kind: "source"; id: string; at?: number }
   | { kind: "code"; id: string }
+  | { kind: "memo"; id: string }
   | { kind: "import"; file: File }
   | null;
 
@@ -45,6 +48,9 @@ export function App() {
     if (!snap) refreshKept();
   }, [snap, refreshKept]);
 
+  // Set by an open memo: saves what has been typed so far.
+  const flush = useRef<(() => Promise<void>) | null>(null);
+
   /** Show something, and on narrow screens get the list out of the way. */
   const go = (next: View) => {
     setView(next);
@@ -72,6 +78,7 @@ export function App() {
   // Ignore a view whose item has gone (for example after a sync).
   const source = view?.kind === "source" && snap.sources.find((s) => s.id === view.id);
   const code = view?.kind === "code" && snap.codes.find((c) => c.id === view.id);
+  const memo = view?.kind === "memo" && snap.memos.find((m) => m.id === view.id);
   const codings = coder ? snap.codings.filter((c) => c.coder === coder) : snap.codings;
 
   if (view?.kind === "import") {
@@ -116,10 +123,14 @@ export function App() {
           </select>
         </label>
         <span className="spacer" />
-        <button onClick={() => run(async () => setHistory(await api.history(null)))}>History</button>
+        <button onClick={() => run(async () => {
+              await flush.current?.();
+              setHistory(await api.history(null));
+            })}>History</button>
         <button
           onClick={() =>
             run(async () => {
+              await flush.current?.();
               await api.closeProject();
               setSnap(null);
               setView(null);
@@ -129,7 +140,11 @@ export function App() {
         >
           Close project
         </button>
-        <button className="primary" id="sync" onClick={() => setSyncing(true)}>
+        <button className="primary" id="sync"
+          onClick={async () => {
+            await flush.current?.();
+            setSyncing(true);
+          }}>
           Sync
           {snap.unsynced > 0 && snap.remote && <span className="count">{snap.unsynced}</span>}
         </button>
@@ -139,11 +154,12 @@ export function App() {
         <section>
           <div className="section-head">
             <h2>Sources</h2>
-            <label className="file-button">
-              Add PDF
+            <label className="file-button plus" title="Add a source">
+              +
               <input
                 type="file"
-                accept=".pdf,application/pdf"
+                aria-label="Add a source: a PDF or text file"
+                accept={`.pdf,application/pdf,${TEXT_FILES}`}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) go({ kind: "import", file });
@@ -165,7 +181,7 @@ export function App() {
             ))}
           </ul>
           {snap.sources.length === 0 && (
-            <p className="hint">Add a PDF to extract its text, check it and freeze it.</p>
+            <p className="hint">Add a PDF or text file. You check the text, then freeze it.</p>
           )}
         </section>
         <CodeTree
@@ -176,6 +192,41 @@ export function App() {
           onSnap={setSnap}
           onOpen={(id) => go({ kind: "code", id })}
         />
+        <section>
+          <div className="section-head">
+            <h2>Memos</h2>
+            <button
+              className="plus"
+              title="Add a memo"
+              aria-label="Add a memo"
+              onClick={async () => {
+                const added = await run(async () => {
+                  await flush.current?.();
+                  return api.addMemo("Untitled memo", "");
+                });
+                if (added) {
+                  setSnap(added[1]);
+                  go({ kind: "memo", id: added[0] });
+                }
+              }}
+            >
+              +
+            </button>
+          </div>
+          <ul className="memos">
+            {snap.memos.map((m) => (
+              <li key={m.id}>
+                <button
+                  aria-current={memo && memo.id === m.id ? "true" : undefined}
+                  onClick={() => go({ kind: "memo", id: m.id })}
+                >
+                  <span className="label">{m.title}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {snap.memos.length === 0 && <p className="hint">Notes on your thinking, shared and editable.</p>}
+        </section>
       </nav>
 
       <main>
@@ -200,8 +251,18 @@ export function App() {
             onDeleted={() => setView(null)}
             onOpen={(id, at) => setView({ kind: "source", id, at })}
           />
+        ) : memo ? (
+          <MemoView
+            key={memo.id}
+            memo={memo}
+            snap={snap}
+            run={run}
+            flush={flush}
+            onSnap={setSnap}
+            onDeleted={() => setView(null)}
+          />
         ) : (
-          <p className="empty">Choose a source to read, or a code to see what it gathers.</p>
+          <p className="empty">Choose a source to read, a code to see what it gathers, or a memo to write in.</p>
         )}
       </main>
 

@@ -4,15 +4,19 @@ use unicode_normalization::UnicodeNormalization;
 /// Put text into the one canonical shape Strand freezes: NFC, `\n` line
 /// endings, no control characters, no trailing spaces.
 pub fn normalise(text: &str) -> String {
-    let text: String = text
-        .replace("\r\n", "\n")
+    let text = plain(text);
+    let lines: Vec<&str> = text.split('\n').map(str::trim_end).collect();
+    lines.join("\n").trim_matches('\n').to_string()
+}
+
+/// Plain text with `\n` line endings, otherwise as the author typed it.
+pub(crate) fn plain(text: &str) -> String {
+    text.replace("\r\n", "\n")
         .replace('\r', "\n")
         .chars()
         .filter(|c| *c == '\n' || *c == '\t' || (!c.is_control() && *c != '\u{feff}'))
         .nfc()
-        .collect();
-    let lines: Vec<&str> = text.split('\n').map(str::trim_end).collect();
-    lines.join("\n").trim_matches('\n').to_string()
+        .collect()
 }
 
 /// Join cleaned pages into one text, returning it with each page's start

@@ -305,8 +305,52 @@ try {
   const buttons = await ana.run("return document.querySelectorAll('aside li button').length");
   assert.equal(buttons, 1);
 
-  // The original PDF stayed with Ana.
-  assert.equal(readdirSync(join(dir, "ana-project/.strand/originals")).length, 1);
+  // Ana adds a plain text file, in an older encoding, and starts a memo.
+  const notes = join(dir, "Field notes.txt");
+  writeFileSync(notes, "Waiting room, 9 am.\r\nCaf\xe9 closed. Maria Lopez waves.\r\n", "latin1");
+  await ana.type(".file-button input", notes);
+  await ana.find(".note", "accented letters");
+  await ana.type("[aria-label='Find a name']", "Maria Lopez");
+  await ana.type("[aria-label='Replace it with']", "P1");
+  await ana.click(".tools button", "Replace everywhere");
+  await ana.shot("10-text");
+  await ana.click("button", "Freeze text…");
+  await ana.click("#freeze");
+  await ana.find(".text", "Café closed. P1 waves.");
+  await ana.code("closed", "Barriers");
+
+  await ana.click("[aria-label='Add a memo']");
+  await ana.type("[aria-label=Title]", "What is trust?", { clear: true });
+  await ana.type("#memo-text", "First idea.\uE007\uE007Second idea.");
+  // Straight to syncing, without waiting for it to save itself.
+  await ana.sync();
+  await ben.sync();
+  await ben.open(".memos button", "What is trust?");
+  const written = (p) => p.run("return document.querySelector('#memo-text').value");
+  assert.equal(await written(ben), "First idea.\n\nSecond idea.");
+
+  // Both change the same paragraph, and keep both versions.
+  await ana.type("#memo-text", " Ana adds this.");
+  await ben.type("#memo-text", " Ben adds that.");
+  await ana.sync();
+  await ben.click("#sync");
+  await ben.click("input[value=both]");
+  await ben.shot("11-memo-conflict");
+  await ben.click("#resolve");
+  await ben.find("dialog h2", "Synced");
+  await ben.click("#sync-close");
+  await ana.sync();
+  for (const p of [ana, ben]) {
+    const text = await written(p);
+    assert(text.includes("Ana adds this.") && text.includes("Ben adds that."), text);
+  }
+  await ana.click("button", "Show history");
+  await ana.find(".history", "kept both");
+  await ana.shot("12-memo");
+
+  // The original files stayed with Ana.
+  const originals = readdirSync(join(dir, "ana-project/.strand/originals")).map((f) => f.slice(-4));
+  assert.deepEqual(originals.sort(), [".pdf", ".txt"]);
   const bens = readdirSync(join(dir, "Ben/data"), { recursive: true });
   assert(bens.some((f) => f.endsWith("content.txt")));
   assert(!bens.some((f) => f.endsWith(".pdf")));
