@@ -9,9 +9,11 @@ An app for Mac, Linux and iPad for coding qualitative texts together. *Strand is
   lead back to their place in the source.
 - **Return to a passage.** Write down what it says to you, and add a new reading
   when you see it differently. Earlier readings, and your colleagues', stay beside it.
-- **Sync** through any git server or a shared folder, without needing to know git.
-  Each person's coding is kept separately. If two people change the same thing
-  about a code, Strand asks which version to keep and records the answer.
+- **Share** through a folder that OneDrive or Nextcloud keeps up to date. Press
+  "Share" when you are ready; colleagues' work arrives by itself. Everyone's coding is
+  kept separately. If two people change the same thing, both versions are kept and
+  you decide between them whenever you like.
+- **Keep a memo private.** It stays on your computer, and so does its title.
 
 ![A source and an interpretation side by side, with earlier readings of a passage](docs/interpreting.png)
 
@@ -21,27 +23,35 @@ Status: early prototype. Don't rely on it as the only copy of real data.
 
 ## Privacy and security
 
-**What Strand does**
+**What stays on your computer**
 
-- Original files are never shared. A copy stays in the hidden `.strand` folder on
-  the computer that imported them.
-- Only files belonging to the project format are sent. Other files you put in
-  the project folder stay on your computer.
-- Everything received is checked before it touches your copy. Changed frozen
-  texts, misquoted passages and unexpected files stop the sync.
-- Unencrypted `http://` and `git://` addresses are refused.
-- Sign-in details typed into Strand are kept in memory until the project closes.
-- On Mac and Linux, other users of the computer can't open the project folder.
+- Original files, such as the PDF with real names in it.
+- Memos marked private. Where a shared memo links to one, colleagues see "private memo".
+- Everything you do until you press Share, and all of it if you never do.
 
-**What it can't do**
+Strand contacts no server and has no accounts. It only writes to the folder you choose.
 
-- **Prove who did what.** Someone with access to the shared repository can use
-  plain git to add, remove or change coding under a colleague's name. Only share
-  with people you trust; the git history lets you see and undo it.
-- **Take back what was shared.** Synced material stays in the shared history and
-  in colleagues' copies. Anonymise text before freezing it.
-- **Encrypt your files.** Use disk encryption, and a shared location approved for
-  your data. Whoever runs that location can read everything in it.
+**What sharing means**
+
+- **It can't be undone.** Everyone who can open the folder gets the texts, coding,
+  readings and shared memos, with who did what and when. Deleting something later
+  hides it, but it stays in the history and in colleagues' copies. Anonymise a text
+  before freezing it. Until you first share a source, you can still remove it completely.
+- **Files in the folder aren't encrypted.** Whoever runs your OneDrive or Nextcloud
+  can read them, and so can anyone you share the folder with. Use a place your ethics
+  approval and data agreements allow.
+- **It isn't proof of who did what.** Someone who can write to the folder could add
+  work under a colleague's name. Only share it with people you trust.
+
+**What protects your work**
+
+- Projects are kept in Strand's own storage, where other users of a Mac or Linux computer
+  can't read them. They aren't encrypted, so turn on your computer's disk encryption.
+- Everything received is checked. Faulty files are ignored and
+  mentioned, and a file that goes missing never deletes anything here.
+- Unshared work and private memos exist **only on this computer**. Use *Back up…* to
+  save everything in one file. That file holds your private memos and can be read by
+  anyone who has it.
 
 If you find a security problem, please report it privately through the
 repository's *Security* tab rather than in a public issue.
@@ -73,16 +83,20 @@ npm run tauri ios dev                                       # then choose an iPa
 **Your own iPad.** Connect it by cable, run `npm run tauri ios dev -- --open`, choose
 your Apple account under *Signing & Capabilities* in Xcode, and press Run.
 
-On iPad, Strand keeps projects inside the app, and shares them through an `https://`
-address with an access token. Shared folders and SSH are for computers only.
-Projects are included in the iPad's backups, such as iCloud Backup, unless you turn
-that off for Strand in Settings.
+Sharing doesn't work on iPad yet: you can do everything else there, on your own.
+Backups appear in the Files app under *On My iPad*, *Strand*. Projects are included in
+the iPad's backups, such as iCloud Backup, unless you turn that off for Strand in Settings.
+
+## Projects from an earlier version
+
+Earlier versions stored a project as a git repository. This version can't open those
+and never changes them. To keep working on one, use Strand from commit `9f1cf26`.
 
 ## Develop
 
 ```sh
 npm test                                       # clean-up and offset logic
-cargo test -p strand-core                      # format, freezing and merging
+cargo test -p strand-core                      # two and three people sharing a project
 npm run tauri build -- --debug --no-bundle     # build, then (Linux only):
 xvfb-run -s "-screen 0 1400x1200x24" npm run e2e
 ```
@@ -91,12 +105,12 @@ Every change to `main` is built and tested on Linux, Mac and an iPad simulator.
 
 | Where | What |
 |---|---|
-| `crates/core` | Project format, freezing, merging and syncing. No interface code. |
+| `crates/core` | Changes, combining them, storage and the shared folder. No interface code. |
 | `src-tauri` | App shell that exposes the core to the interface |
 | `src` | Interface (React) and PDF text extraction (PDF.js) |
-| `e2e` | Two real copies of the app working together |
+| `e2e` | Real copies of the app working together |
 
-The file format and merge rules are described in [docs/FORMAT.md](docs/FORMAT.md).
+The project format, and how work is combined, are described in [docs/FORMAT.md](docs/FORMAT.md).
 
 ## Licence
 

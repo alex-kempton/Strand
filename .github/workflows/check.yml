@@ -22,7 +22,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev webkit2gtk-driver librsvg2-dev libxdo-dev libssl-dev xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev webkit2gtk-driver librsvg2-dev libxdo-dev xvfb
       - run: npm ci
       - run: npm test
       - run: cargo test -p strand-core -- --include-ignored
@@ -61,7 +61,7 @@ jobs:
           echo "IPAD=$id" >> "$GITHUB_ENV"
           xcrun simctl boot "$id"
           xcrun simctl bootstatus "$id"
-      - name: Merging, freezing and encryption work on iPadOS
+      - name: Freezing, combining and storage work on iPadOS
         env:
           CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted
         run: cargo test -p strand-core --target aarch64-apple-ios-sim -- --include-ignored
@@ -70,6 +70,8 @@ jobs:
       - name: The app starts and stays open
         run: |
           app=$(find src-tauri/gen/apple/build -name "*.app" -type d | head -1)
+          # Without this, people can't get at their backups.
+          plutil -extract UIFileSharingEnabled raw "$app/Info.plist" | grep true
           xcrun simctl install "$IPAD" "$app"
           xcrun simctl launch "$IPAD" org.strand.coding
           sleep 20

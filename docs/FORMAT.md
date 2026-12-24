@@ -1,7 +1,4 @@
-# Project format, version 2 (design)
-
-> **Not built yet.** The app still uses version 1, a git repository. That is described
-> in this file as it was in commit `9f1cf26`.
+# Project format, version 2
 
 **In short.** Everything people do is recorded as a small *change* that never
 alters afterwards. Each computer keeps all the changes it knows in a private
@@ -9,14 +6,14 @@ database and works out the project from them. "Share" writes your new changes as
 one new file in a folder that OneDrive or Nextcloud copies to your colleagues.
 Nobody ever writes to a file someone else wrote, or twice to the same file.
 
-Decisions for you are under [Open questions](#open-questions).
+Version 1 was a git repository. It is described in this file as it was in commit `9f1cf26`.
 
 ## Changes
 
 A change is one line of JSON:
 
 ```json
-{"change":"edit-code","by":"<person>","on":"<device>","at":"2027-01-08T09:15:02.123456Z","code":"<id>","set":{"definition":"Faith in others"},"replaces":{"definition":["<id>"]}}
+{"change":"edit-code","code":"<id>","set":{"definition":"Faith in others"},"replaces":{"definition":["<id>"]},"by":"<person>","on":"<device>","at":"2027-01-08T09:15:02.123456Z"}
 ```
 
 **Its ID is the SHA-256 of that line.** So the ID isn't written in the line, and:
@@ -24,7 +21,9 @@ A change is one line of JSON:
 - the same change received twice is recognised, wherever it came from;
 - nobody can send two people different contents under one ID;
 - a change can only refer to changes that existed before it, so never in a circle;
-- lines must be kept and passed on byte for byte.
+- lines must be kept and passed on byte for byte;
+- a line must be exactly what Strand itself would write. One with anything unknown in it
+  comes from a newer version, so its whole file waits for an update.
 
 **Things are named after the change that created them.** A code's ID is the ID of
 its `add-code` change; the same goes for people, sources, memos, codings and
@@ -48,7 +47,8 @@ SHA-256, and frozen text can't be swapped.
 | `note` | `text`: the optional note given when sharing |
 
 `start` and `end` count **Unicode code points**, and `end` is exclusive, as before.
-The quoted words are no longer repeated (question 2).
+The quoted words aren't repeated, so a participant's words are only in the text file and
+in whatever people write themselves.
 
 **A change depends on every change it mentions.** Until all of those are here it
 is *held*: kept, but not used. Links inside a memo's text don't count.
@@ -96,6 +96,7 @@ itself, so it can't count as unshared work or be passed back and forth.
 is room. In a list or the code tree, the one with the lowest ID is shown on every
 computer, with a mark. Typing in such a memo continues one version, normally your
 own, and leaves the other alone. Anyone in the project may decide.
+Only a decision may replace several rival versions at once.
 
 ### Combining memo text
 
@@ -111,8 +112,8 @@ Lines are compared with the version both people started from:
   never combines. Otherwise it could quietly pick one of two rival decisions.
 
 Two computers must always combine in exactly the same way, so this is part of the
-format. Strand gets its own small implementation with fixed examples as tests,
-because an update to someone else's library could change the outcome.
+format. Strand has its own small implementation, with fixed examples as tests
+(`crates/core/tests/golden`), because an update to someone else's library could change the outcome.
 
 ### History
 
@@ -123,7 +124,7 @@ A change is always listed after those it depends on, even if a clock was wrong.
 
 ```
 people/<person>/<device>/texts/<sha256>.txt          one frozen text
-people/<person>/<device>/000007-<checksum>.strand    one press of "Share"
+people/<person>/<device>/000007-<checksum>.strand    one press of "Share" (more if over 50 MB)
 ```
 
 Folder names are the first 16 characters of the person's ID, and 16 random ones for
@@ -211,12 +212,14 @@ rest is still used, because a colleague's faulty file shouldn't stop the project
 
 ## On this computer
 
-Strand keeps each project in its own storage, not in a folder you choose (question 1):
+Strand keeps each project in its own storage, not in a folder you choose. A database
+inside OneDrive can get damaged, and this makes that impossible to do by accident:
 
 ```
-project.db                 changes, share files being written, private memos, settings
-texts/<sha256>.txt         frozen texts
+project.db                 changes, frozen texts, share files being written, private memos, settings
 originals/<source>.pdf     original files; never shared
+copies/                    daily copies of the database, at most five
+lock                       makes sure that only one window uses the project
 ```
 
 - `project.db` is an SQLite database. Each action is safely on disk before Strand
@@ -226,8 +229,10 @@ originals/<source>.pdf     original files; never shared
 - **Back up…** saves one file with everything, including unshared changes and
   private memos. Including originals is a separate choice, off at first, because they
   may hold real names. Strand refuses to save a backup in the shared folder.
-- Strand also keeps a few daily copies of the database next to it. They help against
-  damage, not against a lost computer.
+- The daily copies help against damage, not against a lost computer.
+- A restored backup doesn't know the shared folder, so you choose it again.
+- A source can be removed completely until it is first shared, with all coding and
+  readings of it. The daily copies are renewed, so that it isn't in there either.
 - If the database is lost, joining again from the shared folder brings back
   everything that was shared.
 
@@ -238,7 +243,8 @@ originals/<source>.pdf     original files; never shared
 - A memo's ID comes from its `add-memo` change, which has no title or text. It is
   made at the start but only shared once the memo is.
 - When you share a private memo, colleagues get it as it is then. Its earlier
-  versions stay private. They can see when you started it.
+  versions stay private, in the history on this computer only. They can see when you started it.
+- New memos start as shared, with the choice at the top of the memo.
 - A memo can be made private until it has been shared, and not after.
 - **Links to memos never contain a title.** They are stored as
   `[memo](strand:memo/<id>)`, for all memos, and Strand looks up the name. A
@@ -256,8 +262,7 @@ computer either; a backup file is the only way to move them.
 - **Take anything back.** What was shared stays in colleagues' copies.
 - **Hide your working times.** Every change has a time, readable by everyone in the folder.
 - **Keep things secret from whoever runs the storage.** Files aren't encrypted.
-- **Share from an iPad, for now.** This is a step back: it can currently share through
-  a git server. The iPad app will work alone.
+- **Share from an iPad, for now.** The iPad app works alone.
 
 ## How it could fail
 
@@ -265,13 +270,13 @@ computer either; a backup file is the only way to move them.
 |---|---|---|
 | A computer breaks before sharing | Unshared count, reminder on closing, backup file | Anything since the last share or backup is lost |
 | Someone deletes or moves the shared folder | Every computer has a full copy and can share it again | Work others hadn't received yet may need its author's computer |
-| Two versions of Strand calculate differently | Fixed examples; any change to the rules raises the format number | A mistake here would be the most serious kind: people would see different projects without knowing. Strand can compare a short "project fingerprint" to detect it |
+| Two versions of Strand calculate differently | Fixed examples; any change to the rules raises the format number | A mistake here would be the most serious kind: people would see different projects without knowing. The "project check" shown when sharing is the same for everyone with the same project |
 | A file never finishes arriving | Only what depends on it waits; Strand names whose file it is | Someone has to fix OneDrive or ask for "Share again" |
 | A computer is copied, so two have the same device ID | File names still differ; whichever notices first becomes a new device | None known |
 | A backup from before a memo was shared is restored | The memo is recognised as shared. If the private text differs, it is kept as a separate private memo | You may have to tidy up a duplicate |
 | Two rival decisions keep alternating | Both are always shown, with names | People have to talk to each other |
-| OneDrive or Nextcloud treat files differently than expected | Every file is checked, and only new files are created | Can't be tested here. I couldn't confirm how each marks online-only files, or whether Nextcloud skips our temporary files (it does no harm if it doesn't) |
-| Very large projects become slow | Results are kept in memory; tested with 50,000 changes | Unknown until measured |
+| OneDrive or Nextcloud treat files differently than expected | Every file is checked, and only new files are created | Not tested with the real services yet. It isn't confirmed how each marks online-only files, or whether Nextcloud skips our temporary files (it does no harm if it doesn't) |
+| Very large projects become slow | Results are kept in memory; tested with 50,000 changes, where each action took 0.3 seconds and sharing one | Not tested beyond that |
 
 ## Room for later
 
@@ -283,7 +288,7 @@ computer either; a backup file is the only way to move them.
   open the files.
 - **Sharing on iPad.** Needs only reading and creating files. If an iPad app can't
   open the whole folder, share files can be sent and opened one at a time.
-- **Withdrawing a participant.** Possible if quotes aren't repeated (question 2).
+- **Withdrawing a participant.** Possible because quotes aren't repeated.
 
 A new kind of change, field or rule needs a higher `strand` number. Older versions hold
 such files until they are updated; they never guess.
@@ -295,7 +300,7 @@ in a shared folder. It leaves them untouched and says: "This project was made wi
 earlier version of Strand, which stored it differently. Nothing has been changed. To
 keep working on it, use that earlier version."
 
-**How they could be converted.** The current state of an old project is ordinary
+**How they could be converted.** This isn't built. The current state of an old project is ordinary
 files, so Strand can read it without git:
 
 1. Everyone syncs one last time in the old version, and settles any conflicts.
@@ -306,23 +311,3 @@ files, so Strand can read it without git:
 
 Earlier versions of definitions and memos stay behind in the old project. Bringing
 them along would need a separate tool that can read git.
-
-## Open questions
-
-1. **May Strand keep projects in its own storage, on every platform?** It does so on
-   iPad already. A database inside OneDrive can get damaged, and this makes that
-   impossible to do by accident. The drawback is that you don't see a project folder,
-   only the "Back up…" button. *I suggest yes.*
-2. **May we leave out the quoted words in codings and readings?** The text is frozen,
-   so positions are enough, and a participant's words are then only in the text file
-   and in whatever people write themselves. That makes it possible to build a
-   withdrawal later. The drawback is that a share file alone doesn't show what was
-   coded. *I suggest yes. It can't be changed for work that is already shared.*
-3. **Should a source be removable before it is first shared?** Sources can't be
-   deleted now, so a name you overlooked while anonymising would have to be shared
-   or the project abandoned. *I suggest yes, only until it is shared.*
-4. **Should new memos start out shared or private?** Your description implies shared.
-   Private is safer for first thoughts, but then people may forget to share. *I
-   suggest shared, with the choice visible at the top of a memo.*
-5. **Do you need conversion now?** *I suggest leaving it out unless you or a colleague
-   have real work in an old project.*
