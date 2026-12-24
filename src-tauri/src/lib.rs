@@ -7,34 +7,29 @@ use serde::Serialize;
 use strand_core::*;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State};
-use uuid::Uuid;
 
 #[derive(Default)]
 struct App {
     project: Option<Project>,
     /// The file being imported, until its text is frozen or abandoned.
     pending_original: Option<Vec<u8>>,
-    /// Sign-in details, kept in memory only.
-    creds: Option<Credentials>,
 }
 
 type Shared<'a> = State<'a, Mutex<App>>;
 
 #[derive(Serialize)]
 struct Failure {
-    kind: &'static str,
     message: String,
 }
 
 impl From<Error> for Failure {
     fn from(e: Error) -> Self {
-        let kind = if matches!(e, Error::AuthRequired) { "auth" } else { "error" };
-        Failure { kind, message: e.to_string() }
+        Failure { message: e.to_string() }
     }
 }
 
 fn failure(message: &str) -> Failure {
-    Failure { kind: "error", message: message.into() }
+    Failure { message: message.into() }
 }
 
 type Reply<T> = std::result::Result<T, Failure>;
@@ -44,48 +39,61 @@ fn lock<'a>(app: &'a Shared<'_>) -> MutexGuard<'a, App> {
 }
 
 impl App {
-    fn project(&self) -> Reply<&Project> {
-        self.project.as_ref().ok_or_else(|| failure("No project is open."))
+    fn project(&mut self) -> Reply<&mut Project> {
+        self.project.as_mut().ok_or_else(|| failure("No project is open."))
     }
 
     fn opened(&mut self, project: Project) -> Reply<Snapshot> {
         let snapshot = project.snapshot()?;
         self.project = Some(project);
         self.pending_original = None;
-        // Sign-in details belong to one project's server.
-        self.creds = None;
         Ok(snapshot)
     }
+
+    /// Do something, and show what the project looks like afterwards.
+    fn change<T>(&mut self, work: impl FnOnce(&mut Project) -> Result<T>) -> Reply<(T, Snapshot)> {
+        let project = self.project()?;
+        let result = work(project)?;
+        Ok((result, project.snapshot()?))
+    }
 }
 
-/// iPad apps can't let people choose folders freely, so there Strand keeps the
-/// projects itself. Debug builds can try this out on a computer too.
-fn keeps_projects() -> bool {
-    cfg!(mobile)
-        || (cfg!(debug_assertions) && std::env::var_os("STRAND_KEEPS_PROJECTS").is_some())
+/// An iPad app can't use a folder that OneDrive or Nextcloud keep up to date.
+/// Debug builds can try out on a computer what that is like.
+fn can_share() -> bool {
+    !(cfg!(mobile) || (cfg!(debug_assertions) && std::env::var_os("STRAND_LIKE_IPAD").is_some()))
 }
 
+fn data_dir(handle: &AppHandle) -> Reply<PathBuf> {
+    handle.path().app_data_dir().map_err(|_| failure("Could not find where to keep projects."))
+}
+
+/// Strand keeps projects itself, so that none can end up in a synced folder.
 fn projects_dir(handle: &AppHandle) -> Reply<PathBuf> {
-    match handle.path().app_data_dir() {
-        Ok(dir) => Ok(dir.join("projects")),
-        Err(_) => Err(failure("Could not find where to keep projects.")),
+    Ok(data_dir(handle)?.join("projects"))
+}
+
+fn new_project(handle: &AppHandle) -> Reply<PathBuf> {
+    let dir = projects_dir(handle)?;
+    std::fs::create_dir_all(&dir).map_err(Error::from)?;
+    Ok(dir.join(random_name()))
+}
+
+/// Where backups go on iPad: the part of Strand that the Files app shows.
+fn backups_dir(handle: &AppHandle) -> Reply<PathBuf> {
+    if cfg!(mobile) {
+        handle.path().document_dir().map_err(|_| failure("Could not find where to keep backups."))
+    } else {
+        Ok(data_dir(handle)?.join("backups"))
     }
 }
 
-/// Where to put a new project.
-fn new_folder(handle: &AppHandle, path: &str) -> Reply<PathBuf> {
-    if keeps_projects() {
-        return Ok(projects_dir(handle)?.join(Uuid::new_v4().to_string()));
-    }
-    chosen_folder(path)
-}
-
-fn chosen_folder(path: &str) -> Reply<PathBuf> {
+fn full_path(path: &str) -> Reply<PathBuf> {
     let path = PathBuf::from(path.trim());
     if path.is_absolute() {
         Ok(path)
     } else {
-        Err(failure("Choose a folder, or type its full path."))
+        Err(failure("Choose a place, or type its full path."))
     }
 }
 
@@ -93,78 +101,150 @@ fn chosen_folder(path: &str) -> Reply<PathBuf> {
 struct Kept {
     path: String,
     name: String,
-    /// Work here that exists nowhere else.
-    unshared: bool,
+    unshared: usize,
+    private_memos: usize,
+    has_folder: bool,
+    /// Made with version 1, which only an earlier Strand can open.
+    old: bool,
+}
+
+#[derive(Serialize)]
+struct Home {
+    projects: Vec<Kept>,
+    can_share: bool,
+    /// Names of backups that can be restored without choosing a file.
+    backups: Vec<String>,
 }
 
 // `(async)` runs these off the main thread so the window never freezes.
 
-/// The projects Strand keeps itself, or `None` where people choose folders.
 #[tauri::command(async)]
-fn kept_projects(handle: AppHandle) -> Reply<Option<Vec<Kept>>> {
-    if !keeps_projects() {
-        return Ok(None);
+fn home(handle: AppHandle) -> Reply<Home> {
+    let mut projects = Vec::new();
+    for entry in std::fs::read_dir(projects_dir(&handle)?).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let shown = path.display().to_string();
+        if let Ok(glance) = Project::glance(&path) {
+            projects.push(Kept {
+                path: shown,
+                name: glance.name,
+                unshared: glance.unshared,
+                private_memos: glance.private_memos,
+                has_folder: glance.has_folder,
+                old: false,
+            });
+        } else if let Some(name) = old_project_name(&path) {
+            projects.push(Kept {
+                path: shown,
+                name,
+                unshared: 0,
+                private_memos: 0,
+                has_folder: false,
+                old: true,
+            });
+        }
     }
-    let mut kept = Vec::new();
-    let Ok(entries) = std::fs::read_dir(projects_dir(&handle)?) else {
-        return Ok(Some(kept));
-    };
-    for entry in entries.flatten() {
-        let Ok(project) = Project::open(&entry.path()) else { continue };
-        kept.push(Kept {
-            path: entry.path().display().to_string(),
-            name: project.info()?.name,
-            unshared: project.has_unshared_work()?,
-        });
+    projects.sort_by_key(|k| (k.old, k.name.to_lowercase(), k.path.clone()));
+    let mut backups = Vec::new();
+    if !can_share() {
+        for entry in std::fs::read_dir(backups_dir(&handle)?).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".strandbackup") {
+                backups.push(name);
+            }
+        }
+        backups.sort();
     }
-    kept.sort_by_key(|k| k.name.to_lowercase());
-    Ok(Some(kept))
+    Ok(Home { projects, can_share: can_share(), backups })
 }
 
-/// Delete Strand's own copy of a project. Never touches folders people chose.
+fn old_project_name(path: &Path) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Old {
+        name: String,
+    }
+    let old: Old = serde_json::from_slice(&std::fs::read(path.join("project.json")).ok()?).ok()?;
+    Some(old.name)
+}
+
+/// Delete Strand's own copy of a project. Never one from an earlier version.
 #[tauri::command(async)]
-fn remove_kept_project(handle: AppHandle, path: String) -> Reply<()> {
+fn remove_project(handle: AppHandle, path: String) -> Reply<()> {
     let path = Path::new(&path);
-    let is_ours = keeps_projects()
-        && path.parent() == Some(&projects_dir(&handle)?)
-        && path.file_name().is_some_and(|n| Uuid::parse_str(&n.to_string_lossy()).is_ok());
-    if !is_ours {
+    if path.parent() != Some(&projects_dir(&handle)?) || path.file_name().is_none() {
         return Err(failure("That project can't be removed here."));
     }
+    Project::glance(path)?;
+    // Refuses if another window has it open.
+    drop(Project::open(path)?);
     std::fs::remove_dir_all(path).map_err(|e| Error::from(e).into())
 }
 
 #[tauri::command(async)]
-fn create_project(
-    handle: AppHandle,
-    app: Shared,
-    path: String,
-    name: String,
-    coder: String,
-) -> Reply<Snapshot> {
-    let project = Project::create(&new_folder(&handle, &path)?, &name, &coder)?;
+fn create_project(handle: AppHandle, app: Shared, name: String, coder: String) -> Reply<Snapshot> {
+    let project = Project::create(&new_project(&handle)?, &name, &coder)?;
     lock(&app).opened(project)
 }
 
 #[tauri::command(async)]
 fn open_project(app: Shared, path: String) -> Reply<Snapshot> {
-    let project = Project::open(&chosen_folder(&path)?)?;
+    // It may be this very project that is still open.
+    close_project(app.clone());
+    let project = Project::open(&full_path(&path)?)?;
     lock(&app).opened(project)
 }
 
 #[tauri::command(async)]
-fn clone_project(
+fn join_project(handle: AppHandle, app: Shared, folder: String) -> Reply<Snapshot> {
+    let folder = full_path(&folder)?;
+    let project = Project::join(&folder.to_string_lossy(), &new_project(&handle)?)?;
+    lock(&app).opened(project)
+}
+
+#[tauri::command(async)]
+fn restore_backup(handle: AppHandle, app: Shared, path: String) -> Reply<Snapshot> {
+    let file = if can_share() {
+        full_path(&path)?
+    } else {
+        // Only a name from the list.
+        let name = Path::new(&path).file_name().ok_or_else(|| failure("Choose a backup."))?;
+        backups_dir(&handle)?.join(name)
+    };
+    let project = Project::restore(&file, &new_project(&handle)?)?;
+    lock(&app).opened(project)
+}
+
+/// Returns where the backup went.
+#[tauri::command(async)]
+fn back_up(
     handle: AppHandle,
     app: Shared,
-    url: String,
-    path: String,
-    creds: Option<Credentials>,
-) -> Reply<Snapshot> {
-    let project = Project::clone_from(&url, &new_folder(&handle, &path)?, creds.as_ref())?;
+    path: Option<String>,
+    originals: bool,
+) -> Reply<String> {
     let mut app = lock(&app);
-    let snapshot = app.opened(project)?;
-    app.creds = creds;
-    Ok(snapshot)
+    let project = app.project()?;
+    let target = match path {
+        Some(path) if can_share() => full_path(&path)?,
+        _ => {
+            let dir = backups_dir(&handle)?;
+            std::fs::create_dir_all(&dir).map_err(Error::from)?;
+            let name: String = project
+                .state()
+                .name
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+                .take(60)
+                .collect();
+            // Never over an earlier backup.
+            (1..)
+                .map(|n| dir.join(format!("{} {n}.strandbackup", name.trim())))
+                .find(|p| !p.exists())
+                .expect("some number is free")
+        }
+    };
+    project.back_up(&target, originals)?;
+    Ok(target.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
 
 #[tauri::command(async)]
@@ -174,26 +254,17 @@ fn close_project(app: Shared) {
 
 #[tauri::command(async)]
 fn join_as_new(app: Shared, name: String) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.join_as_new(&name)?;
-    Ok(app.project()?.snapshot()?)
+    Ok(lock(&app).change(|p| p.join_as_new(&name))?.1)
 }
 
 #[tauri::command(async)]
-fn join_as_existing(app: Shared, id: Uuid) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.join_as_existing(id)?;
-    Ok(app.project()?.snapshot()?)
+fn join_as_existing(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.join_as_existing(id))?.1)
 }
 
 #[tauri::command(async)]
-fn source_text(app: Shared, id: Uuid) -> Reply<String> {
+fn source_text(app: Shared, id: Id) -> Reply<String> {
     Ok(lock(&app).project()?.source_text(id)?)
-}
-
-#[tauri::command(async)]
-fn restore_sources(app: Shared) -> Reply<()> {
-    Ok(lock(&app).project()?.restore_sources()?)
 }
 
 /// Receives the original file as raw bytes, which is far quicker than JSON.
@@ -207,169 +278,206 @@ fn hold_original(app: Shared, request: Request) -> Reply<()> {
 }
 
 #[tauri::command(async)]
-fn freeze_source(app: Shared, source: NewSource) -> Reply<(Uuid, Snapshot)> {
+fn freeze_source(app: Shared, source: NewSource) -> Reply<(Id, Snapshot)> {
     let mut app = lock(&app);
-    let added = app.project()?.add_source(source, app.pending_original.as_deref())?;
-    app.pending_original = None;
-    Ok((added.id, app.project()?.snapshot()?))
+    let original = app.pending_original.take();
+    let added = app.change(|p| p.add_source(source, original.as_deref()));
+    if added.is_err() {
+        app.pending_original = original;
+    }
+    added
 }
 
 #[tauri::command(async)]
-fn add_code(
-    app: Shared,
-    name: String,
-    colour: String,
-    parent: Option<Uuid>,
-) -> Reply<(Uuid, Snapshot)> {
-    let app = lock(&app);
-    let code = app.project()?.add_code(&name, &colour, parent)?;
-    Ok((code.id, app.project()?.snapshot()?))
+fn remove_source(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.remove_source(id))?.1)
 }
 
 #[tauri::command(async)]
-fn update_code(app: Shared, code: Code) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.update_code(code)?;
-    Ok(app.project()?.snapshot()?)
+fn add_code(app: Shared, name: String, colour: String, parent: Option<Id>) -> Reply<(Id, Snapshot)> {
+    lock(&app).change(|p| p.add_code(&name, &colour, parent))
 }
 
 #[tauri::command(async)]
-fn delete_code(app: Shared, id: Uuid) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.delete_code(id)?;
-    Ok(app.project()?.snapshot()?)
+fn update_code(app: Shared, id: Id, edit: CodeEdit, before: CodeEdit, heads: Heads) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.update_code(id, edit, &before, &heads))?.1)
 }
 
 #[tauri::command(async)]
-fn add_coding(
-    app: Shared,
-    source: Uuid,
-    code: Uuid,
-    start: usize,
-    end: usize,
-    quote: String,
-) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.add_coding(source, code, start, end, &quote)?;
-    Ok(app.project()?.snapshot()?)
+fn delete_code(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.delete_code(id))?.1)
+}
+
+/// Keep a code or memo that a colleague deleted.
+#[tauri::command(async)]
+fn keep(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.keep(id))?.1)
 }
 
 #[tauri::command(async)]
-fn remove_coding(app: Shared, source: Uuid, id: Uuid) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.remove_coding(source, id)?;
-    Ok(app.project()?.snapshot()?)
+fn decide(app: Shared, item: Id, field: Field, seen: Vec<Id>, value: serde_json::Value) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.decide(item, field, &seen, value))?.1)
+}
+
+#[tauri::command(async)]
+fn add_coding(app: Shared, source: Id, code: Id, start: usize, end: usize, quote: String) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.add_coding(source, code, start, end, &quote))?.1)
+}
+
+#[tauri::command(async)]
+fn remove_coding(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.remove_coding(id))?.1)
 }
 
 #[tauri::command(async)]
 fn add_reading(
     app: Shared,
-    source: Uuid,
+    source: Id,
     start: usize,
     end: usize,
     quote: String,
     text: String,
 ) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.add_reading(source, start, end, &quote, &text)?;
-    Ok(app.project()?.snapshot()?)
+    Ok(lock(&app).change(|p| p.add_reading(source, start, end, &quote, &text))?.1)
 }
 
 #[tauri::command(async)]
-fn remove_reading(app: Shared, source: Uuid, id: Uuid) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.remove_reading(source, id)?;
-    Ok(app.project()?.snapshot()?)
+fn remove_reading(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.remove_reading(id))?.1)
 }
 
 #[tauri::command(async)]
-fn add_memo(app: Shared, title: String, text: String) -> Reply<(Uuid, Snapshot)> {
-    let app = lock(&app);
-    let memo = app.project()?.add_memo(&title, &text)?;
-    Ok((memo.info.id, app.project()?.snapshot()?))
+fn add_memo(app: Shared, title: String, text: String) -> Reply<(Id, Snapshot)> {
+    lock(&app).change(|p| p.add_memo(&title, &text, false))
 }
 
 #[tauri::command(async)]
 fn update_memo(
     app: Shared,
-    id: Uuid,
+    id: Id,
     title: String,
     text: String,
-    before: String,
-) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.update_memo(id, &title, &text, &before)?;
-    Ok(app.project()?.snapshot()?)
+    before: MemoBefore,
+) -> Reply<(Heads, Snapshot)> {
+    lock(&app).change(|p| p.update_memo(id, &title, &text, &before))
 }
 
 #[tauri::command(async)]
-fn delete_memo(app: Shared, id: Uuid) -> Reply<Snapshot> {
-    let app = lock(&app);
-    app.project()?.delete_memo(id)?;
-    Ok(app.project()?.snapshot()?)
+fn set_private(app: Shared, id: Id, private: bool) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.set_private(id, private))?.1)
 }
 
 #[tauri::command(async)]
-fn history(app: Shared, item: Option<Uuid>) -> Reply<Vec<HistoryEntry>> {
+fn delete_memo(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.delete_memo(id))?.1)
+}
+
+#[tauri::command(async)]
+fn history(app: Shared, item: Option<Id>) -> Reply<Vec<HistoryEntry>> {
     Ok(lock(&app).project()?.history(item, 300)?)
 }
 
 #[tauri::command(async)]
-fn connect(app: Shared, target: String) -> Reply<Snapshot> {
-    let mut app = lock(&app);
-    app.project()?.connect(&target)?;
-    app.creds = None;
-    Ok(app.project()?.snapshot()?)
+fn connect(app: Shared, folder: String) -> Reply<Snapshot> {
+    if !can_share() {
+        return Err(failure("Sharing isn't possible on iPad yet."));
+    }
+    Ok(lock(&app).change(|p| p.connect(&folder))?.1)
 }
 
 #[tauri::command(async)]
-fn sync(
-    app: Shared,
-    creds: Option<Credentials>,
-    resolutions: Vec<Resolution>,
-) -> Reply<(SyncOutcome, Snapshot)> {
+fn share(app: Shared, note: String) -> Reply<(usize, Snapshot)> {
+    lock(&app).change(|p| p.share(&note))
+}
+
+#[tauri::command(async)]
+fn share_again(app: Shared) -> Reply<(usize, Snapshot)> {
+    lock(&app).change(|p| p.share_again())
+}
+
+/// Look for colleagues' work. `None` if nothing changed.
+#[tauri::command(async)]
+fn receive(app: Shared) -> Reply<Option<Snapshot>> {
+    let search = match lock(&app).project.as_ref() {
+        Some(project) => project.search()?,
+        None => None,
+    };
+    let Some(search) = search else { return Ok(None) };
+    // Files may first have to be downloaded, so others can go on meanwhile.
+    let found = search.run();
     let mut app = lock(&app);
-    if creds.is_some() {
-        app.creds = creds;
+    let Some(project) = app.project.as_mut() else { return Ok(None) };
+    Ok(if project.take_in(found)? { Some(project.snapshot()?) } else { None })
+}
+
+/// On a Mac, Quit ends the app without asking windows whether they can close.
+/// This makes it close the window instead, which reminds of unshared changes.
+#[cfg(desktop)]
+fn menu(handle: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menu = Menu::default(handle)?;
+    if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
+        let count = first.items()?.len();
+        if count > 0 {
+            first.remove_at(count - 1)?;
+            first.append(&MenuItem::with_id(handle, "quit", "Quit Strand", true, Some("CmdOrCtrl+Q"))?)?;
+        }
     }
-    let result = app.project()?.sync(app.creds.as_ref(), &resolutions);
-    if matches!(result, Err(Error::AuthRequired)) {
-        app.creds = None;
-    }
-    Ok((result?, app.project()?.snapshot()?))
+    Ok(menu)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = if cfg!(target_os = "macos") {
+        builder.menu(menu).on_menu_event(|handle, event| {
+            if event.id().as_ref() == "quit" {
+                match handle.get_webview_window("main") {
+                    Some(window) => drop(window.close()),
+                    None => handle.exit(0),
+                }
+            }
+        })
+    } else {
+        builder
+    };
+    builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(App::default()))
         .invoke_handler(tauri::generate_handler![
-            kept_projects,
-            remove_kept_project,
+            home,
+            remove_project,
             create_project,
             open_project,
-            clone_project,
+            join_project,
+            restore_backup,
+            back_up,
             close_project,
             join_as_new,
             join_as_existing,
             source_text,
-            restore_sources,
             hold_original,
             freeze_source,
+            remove_source,
             add_code,
             update_code,
             delete_code,
+            keep,
+            decide,
             add_coding,
             remove_coding,
             add_reading,
             remove_reading,
             add_memo,
             update_memo,
+            set_private,
             delete_memo,
             history,
             connect,
-            sync
+            share,
+            share_again,
+            receive
         ])
         .run(tauri::generate_context!())
         .expect("could not start Strand");

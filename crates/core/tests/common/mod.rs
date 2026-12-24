@@ -59,14 +59,23 @@ impl Person {
         };
         let mut after = before.clone();
         change(&mut after);
-        self.project.update_code(id, after, &before, &now.heads).unwrap();
+        let heads = self.one_version(id, now.heads);
+        self.project.update_code(id, after, &before, &heads).unwrap();
     }
     pub fn define(&mut self, id: Id, definition: &str) {
         self.edit(id, |c| c.definition = definition.into());
     }
     pub fn write(&mut self, id: Id, text: &str) {
-        let now = self.memo(id);
+        let mut now = self.memo(id);
+        now.heads = self.one_version(id, now.heads);
         self.write_from(&now, text);
+    }
+    /// In a disagreement, people continue one of the versions.
+    fn one_version(&self, id: Id, mut heads: Heads) -> Heads {
+        for d in self.state().decisions.iter().filter(|d| d.item == id) {
+            heads.insert(d.field, d.versions[0].ids.clone());
+        }
+        heads
     }
     pub fn write_from(&mut self, before: &Memo, text: &str) {
         let seen = MemoBefore {

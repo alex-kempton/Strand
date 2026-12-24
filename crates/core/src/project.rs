@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Deserialize;
@@ -19,6 +20,9 @@ use crate::known::{Known, Verdict};
 use crate::model::*;
 use crate::state::{find_loop, work_out};
 use crate::store::{check_format, create_private_dir, setting, unshared, Store, UsedFile};
+
+/// Lets the interface tell which of two snapshots is the newer one.
+static REVISION: AtomicU64 = AtomicU64::new(1);
 
 const ORIGINALS: &str = "originals";
 /// Share files are kept below this many bytes where possible.
@@ -233,6 +237,7 @@ impl Project {
             folder: self.store.get("folder")?,
             unshared: self.store.unshared()?,
             messages: self.messages()?,
+            revision: REVISION.fetch_add(1, Ordering::Relaxed),
             can_share_again: !self.lost_files()?.is_empty(),
             fingerprint: self.fingerprint.clone(),
         })
@@ -451,7 +456,7 @@ impl Project {
         if set.is_empty() {
             return Ok(());
         }
-        let replaces = self.heads_for(&set, heads)?;
+        let replaces = self.heads_for(id, &set, heads)?;
         self.act(What::EditCode { code: id, set, replaces }).map(drop)
     }
 
@@ -554,7 +559,8 @@ impl Project {
 
     /// Only what differs from `before` is changed, and only the versions the
     /// user was looking at are replaced. What arrived since is combined with it.
-    pub fn update_memo(&mut self, id: Id, title: &str, text: &str, before: &MemoBefore) -> Result<()> {
+    /// Returns the versions that now hold exactly what the user typed.
+    pub fn update_memo(&mut self, id: Id, title: &str, text: &str, before: &MemoBefore) -> Result<Heads> {
         let me = self.require_me()?;
         self.memo(id)?;
         let title = required(title, "a title")?;
@@ -566,16 +572,18 @@ impl Project {
         if text != memo_text(&before.text) {
             set.insert(Field::Text, text.into());
         }
+        let mut heads = before.heads.clone();
         if set.is_empty() {
-            return Ok(());
+            return Ok(heads);
         }
         let private = self.known.is_private(id);
-        let mut replaces = self.heads_for(&set, &before.heads)?;
+        let mut replaces = self.heads_for(id, &set, &before.heads)?;
         // Saving happens while typing; one spell of writing is one change.
         let previous = self.same_spell(id, &set, &replaces)?;
         if let Some((_, old)) = &previous {
             replaces = old.clone();
         }
+        let changed: Vec<Field> = set.keys().copied().collect();
         let new = self.make(What::EditMemo { memo: id, set, replaces }, Some(me))?;
         let new_id = new.id;
         let old = previous.map(|(old, _)| old);
@@ -583,7 +591,8 @@ impl Project {
         if let Some(old) = old {
             self.swapped.insert(old, new_id);
         }
-        Ok(())
+        heads.extend(changed.into_iter().map(|field| (field, vec![new_id])));
+        Ok(heads)
     }
 
     /// The change that a new save of this memo continues, if it is one's own,
@@ -607,8 +616,12 @@ impl Project {
     pub fn delete_memo(&mut self, id: Id) -> Result<()> {
         let me = self.require_me()?;
         let replaces = self.memo(id)?.heads.clone();
-        let private = self.known.is_private(id);
-        self.record(What::DeleteMemo { memo: id, replaces }, Some(me), private).map(drop)
+        if self.known.is_private(id) {
+            // Nobody else has it, so nothing needs to know that it is gone.
+            self.store.at_once(|| self.of_memo(id).into_iter().try_for_each(|id| self.store.remove(id)))?;
+            return self.reload();
+        }
+        self.record(What::DeleteMemo { memo: id, replaces }, Some(me), false).map(drop)
     }
 
     /// Private memos are never shared. Going back is only possible until the
@@ -657,7 +670,7 @@ impl Project {
     }
 
     /// The versions being edited, for just the fields that change.
-    fn heads_for(&self, set: &Set, heads: &Heads) -> Result<Heads> {
+    fn heads_for(&self, item: Id, set: &Set, heads: &Heads) -> Result<Heads> {
         set.keys()
             .map(|field| {
                 let mut ids: Vec<Id> = heads.get(field).cloned().unwrap_or_default();
@@ -668,6 +681,12 @@ impl Project {
                 }
                 ids.sort();
                 ids.dedup();
+                // Editing continues one version. Only `decide` replaces rivals.
+                let open = self.state.decisions.iter().find(|d| d.item == item && d.field == *field);
+                let among = |v: &&Version| v.ids.iter().any(|id| ids.contains(id));
+                if open.is_some_and(|d| d.versions.iter().filter(among).count() > 1) {
+                    return msg("There are different versions of this. Decide between them first.");
+                }
                 Ok((*field, ids))
             })
             .collect()

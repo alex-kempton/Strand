@@ -133,6 +133,8 @@ pub struct State {
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
     pub path: String,
+    /// Higher for a newer snapshot.
+    pub revision: u64,
     pub id: Id,
     pub me: Option<Id>,
     #[serde(flatten)]

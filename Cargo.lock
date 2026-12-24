@@ -2778,11 +2778,11 @@ name = "strand"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "strand-core",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
- "uuid",
 ]
 
 [[package]]

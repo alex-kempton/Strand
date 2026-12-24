@@ -245,6 +245,9 @@ fn clashing_memo_edits_can_all_be_kept() {
     let own = d.versions.iter().find(|v| v.by == [me]).unwrap();
     let mut mine = t.ana.memo(m);
     mine.text = own.value.as_str().unwrap().into();
+    // What is shown for both versions together can't be edited as one.
+    let seen = MemoBefore { title: mine.title.clone(), text: "x".into(), heads: mine.heads.clone() };
+    assert!(t.ana.project.update_memo(m, &mine.title, "y", &seen).is_err());
     mine.heads.insert(Field::Text, own.ids.clone());
     t.ana.write_from(&mine, "one\n\nANA, more\n\nthree");
     t.settle();
@@ -255,6 +258,8 @@ fn clashing_memo_edits_can_all_be_kept() {
     t.cy.choose(&all);
     t.settle();
     assert_eq!(t.ben.memo(m).text, all);
+    let latest = t.ben.project.history(Some(m), 1).unwrap();
+    assert_eq!(latest[0].message, "Memo \u{201c}Ideas\u{201d}: combined Ana's and Ben's text");
 }
 
 #[test]
@@ -267,8 +272,15 @@ fn saving_never_overwrites_what_arrived_while_typing() {
     t.ana.share();
     t.deliver();
     t.ben.receive();
-    t.ben.write_from(&open, "one\n\ntwo\n\nTHREE");
+    let seen = |text: &str, heads: Heads| MemoBefore { title: "Ideas".into(), text: text.into(), heads };
+    let first = seen(&open.text, open.heads);
+    let typed = "one\n\ntwo\n\nTHREE";
+    let heads = t.ben.project.update_memo(m, "Ideas", typed, &first).unwrap();
     assert_eq!(t.ben.memo(m).text, "ONE\n\ntwo\n\nTHREE\n");
+    // Ben never stopped typing, so what arrived isn't on his screen yet.
+    t.ben.project.update_memo(m, "Ideas", "one\n\ntwo\n\nTHREE!", &seen(typed, heads)).unwrap();
+    assert_eq!(t.ben.memo(m).text, "ONE\n\ntwo\n\nTHREE!\n");
+    assert_eq!(t.ben.snap().unshared, 1);
     t.settle();
 }
 

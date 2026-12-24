@@ -172,6 +172,12 @@ impl Teller<'_> {
             let others: Vec<String> = rivals.iter().map(|(id, _)| whose(id)).collect();
             return format!("kept {} {what} over {}", whose(kept), others.join(" and "));
         }
+        if field == Field::Text && rivals.iter().any(|(_, v)| *v != rivals[0].1) {
+            let mut parts: Vec<String> = rivals.iter().map(|(id, _)| whose(id)).collect();
+            parts.sort_by_key(|p| (p == "their own", p.clone()));
+            parts.dedup();
+            return format!("combined {} text", parts.join(" and "));
+        }
         match field {
             Field::Name | Field::Title => format!("renamed it to \u{201c}{text}\u{201d}"),
             Field::Definition if text.trim().is_empty() => "removed its definition".into(),
