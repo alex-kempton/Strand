@@ -1,4 +1,3 @@
-use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 /// Put text into the one canonical shape Strand freezes: NFC, `\n` line
@@ -37,10 +36,6 @@ pub(crate) fn join_pages(pages: &[String]) -> (String, Vec<usize>) {
     }
     text.push('\n');
     (text, starts)
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

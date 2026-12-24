@@ -1,26 +1,18 @@
 [package]
 name = "strand-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "File format, freezing and git-based merging for Strand projects"
+description = "Changes, merging and sharing through a synced folder for Strand projects"
 
 [dependencies]
-git2 = { version = "0.22", features = ["https", "cred"] }
+getrandom = "0.4"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
-time = { version = "0.3.40", features = ["formatting"] }
+time = { version = "0.3.40", features = ["parsing"] }
 unicode-normalization = "0.1"
-uuid = { version = "1", features = ["v4", "serde"] }
-
-# An iPad has no SSH keys to sign in with.
-[target.'cfg(not(target_os = "ios"))'.dependencies]
-git2 = { version = "0.22", features = ["ssh"] }
-
-# Apple systems don't come with OpenSSL, so build it in.
-[target.'cfg(target_vendor = "apple")'.dependencies]
-git2 = { version = "0.22", features = ["vendored-openssl"] }
 
 [dev-dependencies]
 tempfile = "3"

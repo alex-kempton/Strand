@@ -1,19 +1,27 @@
 //! Strand's project format and collaboration logic, independent of any UI.
 //!
-//! A project is a folder of small text files kept in git (see `docs/FORMAT.md`).
-//! `project` reads and changes that folder; `sync` exchanges it with colleagues.
+//! A project is a set of changes (`change`), kept in a database on this computer
+//! (`store`) and exchanged through a synced folder (`folder`). `known` judges which
+//! changes can be used and `state` works out the project from them. See
+//! `docs/FORMAT.md`.
 
-mod check;
+mod change;
 mod error;
+mod folder;
 mod freeze;
-mod merge;
+mod history;
+mod id;
+mod known;
 mod model;
 mod project;
-mod sync;
+mod state;
+mod store;
+mod text;
 
+pub use change::{Field, Heads};
 pub use error::{Error, Result};
-pub use freeze::{normalise, sha256_hex};
-pub use merge::{Conflict, Resolution, Side};
+pub use folder::{Found, Search};
+pub use freeze::normalise;
+pub use id::{random_name, Id};
 pub use model::*;
-pub use project::{NewSource, Project};
-pub use sync::{Credentials, SyncOutcome};
+pub use project::{CodeEdit, Glance, MemoBefore, NewSource, Project};

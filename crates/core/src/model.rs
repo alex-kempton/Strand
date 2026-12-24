@@ -1,94 +1,84 @@
-use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+//! What the interface gets to see.
 
-/// Version of the on-disk layout. Projects with a higher number are refused.
-pub const FORMAT: u32 = 1;
+use serde::Serialize;
+use serde_json::Value;
 
-/// `project.json`
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProjectInfo {
-    pub format: u32,
-    pub id: Uuid,
-    pub name: String,
-}
+use crate::change::{Field, Heads};
+use crate::id::Id;
 
-/// `coders/<id>.json`
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Coder {
-    pub id: Uuid,
+    pub id: Id,
     pub name: String,
 }
 
-/// `sources/<id>/source.json`. Never changes once written, like the
-/// `content.txt` beside it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Source {
-    pub id: Uuid,
+    pub id: Id,
     pub title: String,
-    /// SHA-256 of `content.txt`.
-    pub sha256: String,
-    /// Length of `content.txt` in Unicode code points.
+    pub sha256: Id,
+    /// In Unicode code points.
     pub length: usize,
     /// Where each page of the original starts, in code points.
     pub pages: Vec<usize>,
-    pub original_sha256: Option<String>,
-    pub extractor: String,
-    pub added_by: Uuid,
+    pub added_by: Id,
     pub added_at: String,
 }
 
-/// `codes/<id>.json`
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Why something that was deleted is still here.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Kept {
+    pub deleted_by: Vec<Id>,
+    /// Still in use, rather than changed by someone else.
+    pub in_use: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Code {
-    pub id: Uuid,
+    pub id: Id,
     pub name: String,
     pub definition: String,
     pub colour: String,
-    pub parent: Option<Uuid>,
+    pub parent: Option<Id>,
+    /// The current versions of each field; pass them back when editing.
+    pub heads: Heads,
+    pub kept: Option<Kept>,
 }
 
-/// `memos/<id>/memo.json`. The text is in `text.md` beside it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MemoInfo {
-    pub id: Uuid,
-    pub title: String,
-    pub created_by: Uuid,
-    pub created_at: String,
-}
-
-/// Memos are the researchers' own writing, so unlike sources they stay editable.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Memo {
-    #[serde(flatten)]
-    pub info: MemoInfo,
+    pub id: Id,
+    pub title: String,
     pub text: String,
-}
-
-/// `codings/<source>/<coder>/<id>.json`. Source and coder come from the path.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CodingFile {
-    pub id: Uuid,
-    pub code: Uuid,
-    /// Code point offsets into `content.txt`, end exclusive.
-    pub start: usize,
-    pub end: usize,
-    pub quote: String,
+    pub created_by: Id,
     pub created_at: String,
+    pub heads: Heads,
+    pub kept: Option<Kept>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Coding {
-    #[serde(flatten)]
-    pub file: CodingFile,
-    pub source: Uuid,
-    pub coder: Uuid,
+    pub id: Id,
+    pub source: Id,
+    pub code: Id,
+    pub coder: Id,
+    /// Code points into the text, end exclusive.
+    pub start: usize,
+    pub end: usize,
+    pub quote: String,
+    pub created_at: String,
+    /// More than one if the same person did this on two computers.
+    #[serde(skip)]
+    pub all: Vec<Id>,
 }
 
-/// `readings/<source>/<coder>/<id>.json`. What someone made of a passage at one
-/// moment. Never edited: reading it again adds another beside it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ReadingFile {
-    pub id: Uuid,
+/// What someone made of a passage at one moment. Never edited: reading it again
+/// adds another beside it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reading {
+    pub id: Id,
+    pub source: Id,
+    pub coder: Id,
     pub start: usize,
     pub end: usize,
     pub quote: String,
@@ -96,20 +86,38 @@ pub struct ReadingFile {
     pub created_at: String,
 }
 
+/// People changed the same thing without seeing each other's change.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Reading {
-    #[serde(flatten)]
-    pub file: ReadingFile,
-    pub source: Uuid,
-    pub coder: Uuid,
+pub struct Decision {
+    pub item: Id,
+    pub field: Field,
+    /// The name of the code or memo.
+    pub subject: String,
+    pub versions: Vec<Version>,
+    /// For the text of memos: all versions in one.
+    pub all: Option<String>,
 }
 
-/// Everything the UI needs except the source texts themselves.
-#[derive(Debug, Clone, Serialize)]
-pub struct Snapshot {
-    pub path: String,
-    pub project: ProjectInfo,
-    pub me: Option<Uuid>,
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Version {
+    pub ids: Vec<Id>,
+    pub value: Value,
+    pub by: Vec<Id>,
+    pub at: String,
+    /// This is itself a decision between earlier versions.
+    pub decided: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Notice {
+    pub item: Id,
+    pub text: String,
+}
+
+/// The project, worked out from the usable changes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct State {
+    pub name: String,
     pub coders: Vec<Coder>,
     pub sources: Vec<Source>,
     pub codes: Vec<Code>,
@@ -117,15 +125,36 @@ pub struct Snapshot {
     pub memos: Vec<Memo>,
     /// Oldest first.
     pub readings: Vec<Reading>,
-    pub remote: Option<String>,
-    /// Changes recorded here that have not been shared yet.
-    pub unsynced: usize,
+    pub decisions: Vec<Decision>,
+    pub notices: Vec<Notice>,
 }
 
+/// Everything the interface needs except the texts themselves.
 #[derive(Debug, Clone, Serialize)]
+pub struct Snapshot {
+    pub path: String,
+    pub id: Id,
+    pub me: Option<Id>,
+    #[serde(flatten)]
+    pub state: State,
+    /// Memos that exist only on this computer.
+    pub private: Vec<Id>,
+    /// Sources and memos that were never shared, so they can still be taken back.
+    pub unsent: Vec<Id>,
+    pub folder: Option<String>,
+    /// Changes that aren't in the shared folder yet.
+    pub unshared: usize,
+    /// About the shared folder: what is missing, damaged or unexpected.
+    pub messages: Vec<String>,
+    /// Some of one's own files are gone from the shared folder, or damaged.
+    pub can_share_again: bool,
+    /// Equal for everyone who has exactly the same shared project.
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HistoryEntry {
     pub author: String,
     pub message: String,
-    /// Seconds since the Unix epoch.
-    pub time: i64,
+    pub at: String,
 }
