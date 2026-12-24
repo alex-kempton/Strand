@@ -427,7 +427,9 @@ fn whatever_people_do_they_end_up_with_the_same_project() {
             decided += run.join().unwrap();
         }
     });
-    assert!(decided > 5, "this test should come across disagreements");
+    // IDs depend on the time, so no two runs are the same.
+    println!("{decided} decisions");
+    assert!(decided > 6, "this test should come across disagreements");
 }
 
 fn random_work(seed: u64) -> usize {
@@ -435,6 +437,15 @@ fn random_work(seed: u64) -> usize {
     let mut t = team();
     let mut decided = 0;
     let source = t.source;
+    // Everyone starts with something to disagree about.
+    let c = t.ana.project.add_code("A", RED, None).unwrap();
+    let m = t.ana.project.add_memo("M", "1\n\n2\n\n3\n\n4", false).unwrap();
+    t.settle();
+    for (i, p) in t.all().into_iter().enumerate() {
+        p.define(c, &format!("person {i}"));
+        p.write(m, &format!("1\n\n2\n\nperson {i}\n\n4"));
+    }
+    t.settle();
     for step in 0..120 {
         let who = dice.roll(3);
         let folders: Vec<_> = t.all().iter().map(|p| p.folder.clone()).collect();
@@ -473,7 +484,7 @@ fn random_work(seed: u64) -> usize {
                 p.write(m, &lines.join("\n"));
             }
             (8, _, Some(m)) if dice.roll(4) == 0 => p.project.delete_memo(m).unwrap(),
-            (9, ..) if !p.state().decisions.is_empty() => {
+            (9 | 12, ..) if !p.state().decisions.is_empty() => {
                 let d = p.state().decisions[0].clone();
                 let v = d.versions[dice.roll(d.versions.len())].clone();
                 let ids: Vec<Id> = d.versions.iter().flat_map(|v| v.ids.clone()).collect();
