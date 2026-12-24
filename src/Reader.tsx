@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Run } from "./App";
-import { api, asFailure, type Coding, type Memo, type Reading, type Snapshot, type Source } from "./api";
+import { api, problem, type Coding, type Memo, type Reading, type Snapshot, type Source } from "./api";
 import { flatten, nextColour } from "./CodeTree";
+import { shownVersion } from "./Decisions";
 import { addBlock, mentionedIn, quoteBlock, quotedPassages, type Quoted } from "./links";
 import { MentionedIn } from "./MentionedIn";
 import { Readings, type Passage } from "./Readings";
 import { segments, toCodePoints, toUtf16 } from "./offsets";
+import { Dialog } from "./ui";
 
 /** A selection in UTF-16 units, and where to show the code picker. */
 interface Picked {
@@ -70,11 +72,11 @@ export function Reader(props: {
   const { source, snap, codings, readings, run, onSnap } = props;
   const [text, setText] = useState<string | null>(null);
   const [damaged, setDamaged] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
   const [picked, setPicked] = useState<Picked | null>(null);
   const [shown, setShown] = useState<string[]>([]);
   // The passage being read closely, which may not be marked yet.
   const [focus, setFocus] = useState<{ start: number; end: number } | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [quotedIn, setQuotedIn] = useState<Memo | null>(null);
   // Selected by touch, waiting for the "Code this" button.
   const [touched, setTouched] = useState<Picked | null>(null);
@@ -87,9 +89,9 @@ export function Reader(props: {
         setText(t);
         setDamaged(null);
       },
-      (e) => setDamaged(asFailure(e).message),
+      (e) => setDamaged(problem(e)),
     );
-  }, [source.id, attempt]);
+  }, [source.id]);
 
   const colours = useMemo(() => new Map(snap.codes.map((c) => [c.id, c.colour])), [snap.codes]);
 
@@ -157,23 +159,7 @@ export function Reader(props: {
     return () => document.removeEventListener("selectionchange", changed);
   }, [text]);
 
-  if (damaged) {
-    return (
-      <div className="empty">
-        <p>{damaged}</p>
-        <button
-          onClick={() =>
-            run(async () => {
-              await api.restoreSources();
-              setAttempt(attempt + 1);
-            })
-          }
-        >
-          Restore the frozen text
-        </button>
-      </div>
-    );
-  }
+  if (damaged) return <p className="empty">{damaged}</p>;
   if (text === null) return null;
 
   const pick = (selection: Picked | null) => {
@@ -236,8 +222,9 @@ export function Reader(props: {
       if ("create" in memo) {
         return api.addMemo(memo.create, addBlock("", block));
       }
-      const added = addBlock(memo.text, block);
-      return [memo.id, await api.updateMemo(memo.id, memo.title, added, memo.text)] as const;
+      const now = shownVersion(memo, snap);
+      const [, after] = await api.updateMemo(memo.id, now.title, addBlock(now.text, block), now);
+      return [memo.id, after] as const;
     });
     setPicked(null);
     if (!done) return;
@@ -261,6 +248,11 @@ export function Reader(props: {
       <article>
         <h1>{source.title}</h1>
         <MentionedIn memos={mentionedIn(snap.memos, "source", source.id)} onOpen={props.onOpenMemo} />
+        {snap.unsent.includes(source.id) && (
+          <p className="unsent">
+            Not shared yet. <button onClick={() => setRemoving(true)}>Remove source…</button>
+          </p>
+        )}
         <div
           className="text"
           ref={body}
@@ -361,7 +353,7 @@ export function Reader(props: {
                   {c.coder === snap.me && (
                     <button
                       onClick={async () => {
-                        const next = await run(() => api.removeCoding(source.id, c.id));
+                        const next = await run(() => api.removeCoding(c.id));
                         if (next) onSnap(next);
                       }}
                     >
@@ -387,6 +379,27 @@ export function Reader(props: {
           </>
         )}
       </aside>
+      {removing && (
+        <Dialog title={`Remove “${source.title}”?`} onClose={() => setRemoving(false)}>
+          <p>
+            Its text, coding, readings and original file are deleted from this computer for good.
+            Memos that quote it keep the words they quoted, so check those too.
+          </p>
+          <div className="actions">
+            <button onClick={() => setRemoving(false)}>Keep it</button>
+            <button
+              className="danger"
+              onClick={async () => {
+                const next = await run(() => api.removeSource(source.id));
+                setRemoving(false);
+                if (next) onSnap(next);
+              }}
+            >
+              Remove source
+            </button>
+          </div>
+        </Dialog>
+      )}
       {quotedIn && (
         <div className="toast" role="status">
           <span>Quoted in “{quotedIn.title}”</span>

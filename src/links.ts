@@ -1,6 +1,8 @@
 // Links between memos and everything else. They live in a memo's text as
-// ordinary Markdown links, so nothing else has to be stored or merged:
+// ordinary Markdown links, so nothing else has to be stored or merged. Links to
+// memos never hold a title, because the memo may be private:
 //   [Trust](strand:code/<id>)
+//   [memo](strand:memo/<id>)
 //   [Interview 1, p. 2](strand:passage/<source>/<start>-<end>)
 
 import type { Memo, Snapshot, Source } from "./api";
@@ -17,7 +19,7 @@ export interface Link {
   target: Target;
 }
 
-const ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const ID = "[0-9a-f]{64}";
 const LINK = new RegExp(
   `\\[([^\\[\\]\\n]*)\\]\\(strand:(?:(code|source|memo)/(${ID})|passage/(${ID})/(\\d{1,9})-(\\d{1,9}))\\)`,
   "g",
@@ -40,7 +42,7 @@ export function writeLink(label: string, target: Target): string {
       ? `passage/${target.id}/${target.start}-${target.end}`
       : `${target.kind}/${target.id}`;
   // Brackets would end the link early.
-  const safe = label.replace(/\[/g, "(").replace(/\]/g, ")").replace(/\s+/g, " ").trim();
+  const safe = (target.kind === "memo" ? "memo" : label).replace(/\[/g, "(").replace(/\]/g, ")").replace(/\s+/g, " ").trim();
   return `[${safe}](strand:${where})`;
 }
 
@@ -90,14 +92,17 @@ export function insertBlock(text: string, at: number, block: string) {
   const before = text.slice(0, from);
   const after = text.slice(from);
   const lead = !before || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
-  const tail = after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
+  const tail = after.trim()
+    ? // A line of its own to write on, or words would run into what follows.
+      after.startsWith("\n\n") ? "\n\n" : "\n\n\n"
+    : after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
   const insert = lead + block + tail;
   return { from, insert, cursor: from + lead.length + block.length + 2 };
 }
 
 export type Names = Pick<Snapshot, "codes" | "sources" | "memos">;
 
-/** What a link points at now, or `null` if it is gone. */
+/** What a link points at now, or `null` if it isn't here. */
 export function describe(target: Target, names: Names): { label: string; colour?: string } | null {
   switch (target.kind) {
     case "code": {

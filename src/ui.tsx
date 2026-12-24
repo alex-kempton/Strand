@@ -1,3 +1,4 @@
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, type ReactNode } from "react";
 
 export function Dialog(props: { title: string; onClose: () => void; children: ReactNode }) {
@@ -20,10 +21,44 @@ export function Dialog(props: { title: string; onClose: () => void; children: Re
   );
 }
 
-// Places the user has agreed to share with, per project. A project
-// folder received from someone else may already point somewhere. Keyed by id,
-// because on iPad the path changes whenever the app is updated.
-const APPROVED = "approved-locations";
+const BACKUPS = [{ name: "Strand backup", extensions: ["strandbackup"] }];
+
+/** A place on this computer, typed or chosen. */
+export function PathField(props: {
+  id: string;
+  label: string;
+  hint?: string;
+  choose: "folder" | "backup" | { newBackup: string };
+  value: string;
+  onChange: (path: string) => void;
+}) {
+  const { choose } = props;
+  return (
+    <label className="field">
+      {props.label}
+      <span className="row">
+        <input id={props.id} value={props.value} onChange={(e) => props.onChange(e.target.value)} required />
+        <button
+          type="button"
+          onClick={async () => {
+            const path =
+              typeof choose === "object"
+                ? await save({ defaultPath: `${choose.newBackup}.strandbackup`, filters: BACKUPS })
+                : await open(choose === "folder" ? { directory: true } : { filters: BACKUPS });
+            if (typeof path === "string") props.onChange(path);
+          }}
+        >
+          Browse…
+        </button>
+      </span>
+      {props.hint && <small>{props.hint}</small>}
+    </label>
+  );
+}
+
+// Folders the user has agreed to share a project in. Kept here rather than
+// with the project, so that a restored backup asks again.
+const APPROVED = "approved-folders";
 const approved = (): Record<string, string> => {
   try {
     return JSON.parse(localStorage.getItem(APPROVED) ?? "{}");
@@ -31,12 +66,13 @@ const approved = (): Record<string, string> => {
     return {};
   }
 };
-export const isApproved = (id: string, remote: string) => approved()[id] === remote;
-export function approve(id: string, remote: string) {
-  localStorage.setItem(APPROVED, JSON.stringify({ ...approved(), [id]: remote }));
+export const isApproved = (project: string, folder: string) => approved()[project] === folder;
+export function approve(project: string, folder: string) {
+  localStorage.setItem(APPROVED, JSON.stringify({ ...approved(), [project]: folder }));
 }
 
-export function when(time: number | string): string {
-  const date = new Date(typeof time === "number" ? time * 1000 : time);
-  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+export const changes = (n: number) => (n === 1 ? "1 change" : `${n} changes`);
+
+export function when(time: string): string {
+  return new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }

@@ -13,12 +13,24 @@ export interface Source {
   added_by: string;
   added_at: string;
 }
-export interface Code {
-  id: string;
+export type Field = "name" | "definition" | "colour" | "parent" | "title" | "text";
+/** The current versions of each field. Editing sends back which ones were seen. */
+export type Heads = Partial<Record<Field, string[]>>;
+/** Why something a colleague deleted is still here. */
+export interface KeptDespite {
+  deleted_by: string[];
+  in_use: boolean;
+}
+export interface CodeEdit {
   name: string;
   definition: string;
   colour: string;
   parent: string | null;
+}
+export interface Code extends CodeEdit {
+  id: string;
+  heads: Heads;
+  kept: KeptDespite | null;
 }
 export interface Coding {
   id: string;
@@ -47,10 +59,34 @@ export interface Memo {
   created_by: string;
   created_at: string;
   text: string;
+  heads: Heads;
+  kept: KeptDespite | null;
+}
+/** What someone had in front of them when they started editing. */
+export type MemoBefore = Pick<Memo, "title" | "text" | "heads">;
+/** People changed the same thing without seeing each other's change. */
+export interface Decision {
+  item: string;
+  field: Field;
+  subject: string;
+  versions: Version[];
+  /** For the text of memos: all versions in one. */
+  all: string | null;
+}
+export interface Version {
+  ids: string[];
+  value: string | null;
+  by: string[];
+  at: string;
+  /** This is itself a decision between earlier versions. */
+  decided: boolean;
 }
 export interface Snapshot {
   path: string;
-  project: { id: string; name: string };
+  /** Higher for a newer snapshot. */
+  revision: number;
+  id: string;
+  name: string;
   me: string | null;
   coders: Coder[];
   sources: Source[];
@@ -58,84 +94,92 @@ export interface Snapshot {
   codings: Coding[];
   memos: Memo[];
   readings: Reading[];
-  remote: string | null;
-  unsynced: number;
+  decisions: Decision[];
+  notices: { item: string; text: string }[];
+  /** Memos that exist only on this computer. */
+  private: string[];
+  /** Sources and memos that were never shared, so they can still be taken back. */
+  unsent: string[];
+  folder: string | null;
+  unshared: number;
+  messages: string[];
+  can_share_again: boolean;
+  fingerprint: string;
 }
-/** A project that Strand keeps itself, on iPad. */
 export interface Kept {
   path: string;
   name: string;
-  unshared: boolean;
+  unshared: number;
+  private_memos: number;
+  has_folder: boolean;
+  /** Made with an earlier version of Strand. */
+  old: boolean;
+}
+export interface Home {
+  projects: Kept[];
+  can_share: boolean;
+  /** Backups that can be restored without choosing a file, on iPad. */
+  backups: string[];
 }
 export interface HistoryEntry {
   author: string;
   message: string;
-  time: number;
-}
-export interface Conflict {
-  path: string;
-  field: string | null;
-  subject: string;
-  mine: unknown;
-  theirs: unknown;
-  their_name: string;
-  can_keep_both: boolean;
-}
-export type Resolution = Pick<Conflict, "path" | "field" | "mine" | "theirs"> & {
-  take: "mine" | "theirs" | "both";
-};
-export type SyncOutcome =
-  | { status: "done"; received: number; sent: number; notices: string[] }
-  | { status: "conflicts"; conflicts: Conflict[] };
-export interface Credentials {
-  username: string;
-  password: string;
-}
-export interface Failure {
-  kind: "auth" | "error";
-  message: string;
+  at: string;
 }
 
-export function asFailure(e: unknown): Failure {
-  if (e && typeof e === "object" && "kind" in e && "message" in e) return e as Failure;
-  return { kind: "error", message: e instanceof Error ? e.message : String(e) };
+export function problem(e: unknown): string {
+  if (e && typeof e === "object" && "message" in e) return String(e.message);
+  return String(e);
 }
 
 export const api = {
-  /** `null` where people choose folders themselves. */
-  keptProjects: () => invoke<Kept[] | null>("kept_projects"),
-  removeKeptProject: (path: string) => invoke<void>("remove_kept_project", { path }),
-  createProject: (path: string, name: string, coder: string) =>
-    invoke<Snapshot>("create_project", { path, name, coder }),
+  home: () => invoke<Home>("home"),
+  removeProject: (path: string) => invoke<void>("remove_project", { path }),
+  createProject: (name: string, coder: string) => invoke<Snapshot>("create_project", { name, coder }),
   openProject: (path: string) => invoke<Snapshot>("open_project", { path }),
-  cloneProject: (url: string, path: string, creds: Credentials | null) =>
-    invoke<Snapshot>("clone_project", { url, path, creds }),
+  joinProject: (folder: string) => invoke<Snapshot>("join_project", { folder }),
+  restoreBackup: (path: string) => invoke<Snapshot>("restore_backup", { path }),
+  /** Without a path, Strand chooses the place. Returns the file's name. */
+  backUp: (path: string | null, originals: boolean) => invoke<string>("back_up", { path, originals }),
   closeProject: () => invoke<void>("close_project"),
   joinAsNew: (name: string) => invoke<Snapshot>("join_as_new", { name }),
   joinAsExisting: (id: string) => invoke<Snapshot>("join_as_existing", { id }),
   sourceText: (id: string) => invoke<string>("source_text", { id }),
-  restoreSources: () => invoke<void>("restore_sources"),
   holdOriginal: (bytes: Uint8Array) => invoke<void>("hold_original", bytes),
   freezeSource: (source: { title: string; pages: string[]; extractor: string }) =>
     invoke<[string, Snapshot]>("freeze_source", { source }),
+  removeSource: (id: string) => invoke<Snapshot>("remove_source", { id }),
   addCode: (name: string, colour: string, parent: string | null) =>
     invoke<[string, Snapshot]>("add_code", { name, colour, parent }),
-  updateCode: (code: Code) => invoke<Snapshot>("update_code", { code }),
+  updateCode: (id: string, edit: CodeEdit, before: CodeEdit, heads: Heads) =>
+    invoke<Snapshot>("update_code", { id, edit, before, heads }),
   deleteCode: (id: string) => invoke<Snapshot>("delete_code", { id }),
+  /** Keep a code or memo that a colleague deleted. */
+  keep: (id: string) => invoke<Snapshot>("keep", { id }),
+  decide: (d: Decision, value: string | null) =>
+    invoke<Snapshot>("decide", {
+      item: d.item,
+      field: d.field,
+      seen: d.versions.flatMap((v) => v.ids),
+      value,
+    }),
   addCoding: (source: string, code: string, start: number, end: number, quote: string) =>
     invoke<Snapshot>("add_coding", { source, code, start, end, quote }),
-  removeCoding: (source: string, id: string) =>
-    invoke<Snapshot>("remove_coding", { source, id }),
+  removeCoding: (id: string) => invoke<Snapshot>("remove_coding", { id }),
   addReading: (source: string, start: number, end: number, quote: string, text: string) =>
     invoke<Snapshot>("add_reading", { source, start, end, quote, text }),
-  removeReading: (source: string, id: string) =>
-    invoke<Snapshot>("remove_reading", { source, id }),
+  removeReading: (id: string) => invoke<Snapshot>("remove_reading", { id }),
   addMemo: (title: string, text: string) => invoke<[string, Snapshot]>("add_memo", { title, text }),
-  updateMemo: (id: string, title: string, text: string, before: string) =>
-    invoke<Snapshot>("update_memo", { id, title, text, before }),
+  /** Also returns the versions that now hold exactly what was typed. */
+  updateMemo: (id: string, title: string, text: string, before: MemoBefore) =>
+    invoke<[Heads, Snapshot]>("update_memo", { id, title, text, before }),
+  setPrivate: (id: string, isPrivate: boolean) =>
+    invoke<Snapshot>("set_private", { id, private: isPrivate }),
   deleteMemo: (id: string) => invoke<Snapshot>("delete_memo", { id }),
   history: (item: string | null) => invoke<HistoryEntry[]>("history", { item }),
-  connect: (target: string) => invoke<Snapshot>("connect", { target }),
-  sync: (creds: Credentials | null, resolutions: Resolution[]) =>
-    invoke<[SyncOutcome, Snapshot]>("sync", { creds, resolutions }),
+  connect: (folder: string) => invoke<Snapshot>("connect", { folder }),
+  share: (note: string) => invoke<[number, Snapshot]>("share", { note }),
+  shareAgain: () => invoke<[number, Snapshot]>("share_again"),
+  /** `null` if nothing changed. */
+  receive: () => invoke<Snapshot | null>("receive"),
 };

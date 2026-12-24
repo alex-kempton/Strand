@@ -2,8 +2,8 @@ import { expect, test } from "vitest";
 import type { Memo, Source } from "./api";
 import { addBlock, describe as describeTarget, findLinks, insertBlock, mentionedIn, quoteBlock, quotedPassages, withoutLinks, writeLink } from "./links";
 
-const A = "11111111-1111-4111-8111-111111111111";
-const B = "22222222-2222-4222-8222-222222222222";
+const A = "1".repeat(64);
+const B = "2".repeat(64);
 const source = { id: A, title: "Interview [1]", length: 100, pages: [0, 40] } as Source;
 const memo = (text: string) => ({ id: B, title: "M", text }) as Memo;
 
@@ -13,6 +13,10 @@ test("links survive being written and read, whatever the name", () => {
   expect(link).toMatchObject({ label: "a (b) c", target: { kind: "code", id: A } });
   expect(text.slice(link!.to)).toBe(" there");
   expect(withoutLinks(text)).toBe("See a (b) c there");
+});
+
+test("a link to a memo never holds its title", () => {
+  expect(writeLink("Doubts about Ben", { kind: "memo", id: B })).toBe(`[memo](strand:memo/${B})`);
 });
 
 test("only links to things in the project count", () => {
@@ -44,7 +48,7 @@ test("a quote lands after the paragraph being written, and writing continues bel
   expect(put("on|e")).toBe("one\n\n> Q\n\n|");
   expect(put("one\n|")).toBe("one\n\n> Q\n\n|");
   expect(put("one\n\n|")).toBe("one\n\n> Q\n\n|");
-  expect(put("o|ne\n\ntwo")).toBe("one\n\n> Q\n\n|two");
-  expect(put("o|ne\ntwo")).toBe("one\n\n> Q\n\n|two");
-  expect(put("> a|\n> b\n\ntwo")).toBe("> a\n> b\n\n> Q\n\n|two");
+  expect(put("o|ne\n\ntwo")).toBe("one\n\n> Q\n\n|\n\ntwo");
+  expect(put("o|ne\ntwo")).toBe("one\n\n> Q\n\n|\n\ntwo");
+  expect(put("> a|\n> b\n\ntwo")).toBe("> a\n> b\n\n> Q\n\n|\n\ntwo");
 });

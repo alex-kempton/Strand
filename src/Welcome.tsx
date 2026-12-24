@@ -1,179 +1,175 @@
-import { open } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
 import type { Run } from "./App";
-import { api, asFailure, type Kept, type Snapshot } from "./api";
-import { approve, Dialog } from "./ui";
+import { api, type Home, type Kept, type Snapshot } from "./api";
+import { Dialog, PathField } from "./ui";
 
-const RECENT = "recent-projects";
-
-function recents(): { path: string; name: string }[] {
+/** Where earlier versions of Strand remembered projects. They stay as they are. */
+function earlier(): { path: string; name: string }[] {
   try {
-    return JSON.parse(localStorage.getItem(RECENT) ?? "[]");
+    return JSON.parse(localStorage.getItem("recent-projects") ?? "[]");
   } catch {
     return [];
   }
 }
 
-function remember(snap: Snapshot) {
-  const rest = recents().filter((r) => r.path !== snap.path);
-  const next = [{ path: snap.path, name: snap.project.name }, ...rest].slice(0, 8);
-  localStorage.setItem(RECENT, JSON.stringify(next));
-}
-
-export function FolderField(props: {
-  label: string;
-  value: string;
-  onChange: (path: string) => void;
-}) {
-  return (
-    <label className="field">
-      {props.label}
-      <span className="row">
-        <input value={props.value} onChange={(e) => props.onChange(e.target.value)} required />
-        <button
-          type="button"
-          onClick={async () => {
-            const path = await open({ directory: true });
-            if (typeof path === "string") props.onChange(path);
-          }}
-        >
-          Browse…
-        </button>
-      </span>
-    </label>
-  );
-}
+type Mode = "open" | "new" | "join" | "restore";
+const TABS: Record<Mode, string> = {
+  open: "My projects",
+  new: "New project",
+  join: "Join a shared project",
+  restore: "Restore a backup",
+};
 
 export function Welcome(props: {
   run: Run;
-  /** Projects Strand keeps itself, or `null` where people choose folders. */
-  kept: Kept[] | null;
-  onKeptChanged: () => void;
+  home: Home;
+  onChanged: () => void;
   onOpen: (snap: Snapshot) => void;
 }) {
-  const { run, kept, onOpen } = props;
+  const { run, home } = props;
   const [removing, setRemoving] = useState<Kept | null>(null);
-  const [mode, setMode] = useState<"open" | "new" | "join">("open");
-  const [path, setPath] = useState("");
+  const [mode, setMode] = useState<Mode>("open");
   const [name, setName] = useState("");
   const [coder, setCoder] = useState("");
-  const [url, setUrl] = useState("");
-  const [signIn, setSignIn] = useState(false);
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
+  const [folder, setFolder] = useState("");
+  const [backup, setBackup] = useState("");
   const [busy, setBusy] = useState(false);
 
   const go = async (work: () => Promise<Snapshot>) => {
     setBusy(true);
     const snap = await run(work);
     setBusy(false);
-    if (snap) {
-      if (!kept) remember(snap);
-      onOpen(snap);
-    }
+    if (snap) props.onOpen(snap);
+  };
+  const submit = () => {
+    if (mode === "new") return go(() => api.createProject(name, coder));
+    if (mode === "join") return go(() => api.joinProject(folder));
+    return go(() => api.restoreBackup(backup));
   };
 
-  const submit = () => {
-    if (mode === "open") return go(() => api.openProject(path));
-    if (mode === "new") return go(() => api.createProject(path, name, coder));
-    return go(async () => {
-      try {
-        const snap = await api.cloneProject(url, path, signIn ? { username, password } : null);
-        if (snap.remote) approve(snap.project.id, snap.remote);
-        return snap;
-      } catch (e) {
-        if (asFailure(e).kind === "auth") setSignIn(true);
-        throw e;
-      }
-    });
-  };
+  const projects = home.projects.filter((p) => !p.old);
+  const old = [...home.projects.filter((p) => p.old), ...earlier()];
+  const only = removing && (removing.unshared > 0 || removing.private_memos > 0 || !removing.has_folder);
+  const tabs: Mode[] = home.can_share ? ["open", "new", "join", "restore"] : ["open", "new", "restore"];
 
   return (
     <div className="welcome">
       <h1>Strand</h1>
       <p>Code texts together. Every reading is kept, and every change has a history.</p>
       <div className="tabs" role="tablist">
-        {(["open", "new", "join"] as const).map((m) => (
+        {tabs.map((m) => (
           <button key={m} role="tab" aria-selected={mode === m} onClick={() => setMode(m)}>
-            {{ open: kept ? "My projects" : "Open", new: "New project", join: "Join a shared project" }[m]}
+            {TABS[m]}
           </button>
         ))}
       </div>
-      {kept && mode === "open" && (
+      {mode === "open" && (
         <ul className="recent">
-          {kept.map((k) => (
+          {projects.map((k) => (
             <li key={k.path} className="row">
-              <button onClick={() => go(() => api.openProject(k.path))}>{k.name}</button>
+              <button disabled={busy} onClick={() => go(() => api.openProject(k.path))}>
+                {k.name}
+                {k.has_folder && k.unshared > 0 && <small>{k.unshared} not shared yet</small>}
+              </button>
               <button aria-label={`Remove ${k.name}`} onClick={() => setRemoving(k)}>
                 Remove…
               </button>
             </li>
           ))}
-          {kept.length === 0 && (
-            <li className="hint">No projects yet. Start a new one, or join one that a colleague has shared.</li>
+          {projects.length === 0 && (
+            <li className="hint">
+              No projects yet. Start a new one{home.can_share && ", or join one that a colleague has shared"}.
+            </li>
           )}
         </ul>
       )}
-      {(!kept || mode !== "open") && <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        {mode === "join" && (
-          <label className="field">
-            {kept ? "Repository address" : "Repository address or shared folder"}
-            <input
-              inputMode="url"
-              autoCapitalize="off"
-              autoCorrect="off"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              required
+      {mode === "open" && old.length > 0 && (
+        <section id="old-projects">
+          <h2>From an earlier version of Strand</h2>
+          <p>
+            This version can't open these projects, because it stores projects differently. Nothing in
+            them has been changed. To keep working on one, use the earlier version of Strand.
+          </p>
+          <ul className="recent">
+            {old.map((p) => (
+              <li key={p.path}>
+                {p.name}
+                <small>{p.path}</small>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {mode === "restore" && !home.can_share && (
+        <ul className="recent">
+          {home.backups.map((b) => (
+            <li key={b}>
+              <button disabled={busy} onClick={() => go(() => api.restoreBackup(b))}>{b}</button>
+            </li>
+          ))}
+          {home.backups.length === 0 && (
+            <li className="hint">
+              No backups yet. In the Files app, put a backup in On My iPad, Strand, and it appears here.
+            </li>
+          )}
+        </ul>
+      )}
+      {(mode === "new" || mode === "join" || (mode === "restore" && home.can_share)) && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          {mode === "join" && (
+            <PathField
+              id="join-folder"
+              label="Shared folder"
+              hint="The folder a colleague shared with you, as OneDrive or Nextcloud shows it on this computer. Wait until it has finished arriving."
+              choose="folder"
+              value={folder}
+              onChange={setFolder}
             />
-          </label>
-        )}
-        {mode === "new" && (
-          <>
-            <label className="field">
-              Project name
-              <input value={name} onChange={(e) => setName(e.target.value)} required />
-            </label>
-            <label className="field">
-              Your name, as colleagues will see it
-              <input value={coder} onChange={(e) => setCoder(e.target.value)} required />
-            </label>
-          </>
-        )}
-        {!kept && (
-          <FolderField
-            label={mode === "open" ? "Project folder" : "Empty folder on this computer"}
-            value={path}
-            onChange={setPath}
-          />
-        )}
-        {mode === "join" && signIn && (
-          <SignInFields {...{ username, setUsername, password, setPassword }} />
-        )}
-        <button className="primary" disabled={busy}>
-          {busy ? "Working…" : { open: "Open project", new: "Create project", join: "Join project" }[mode]}
-        </button>
-      </form>}
+          )}
+          {mode === "restore" && (
+            <PathField id="restore-path" label="Backup file" choose="backup" value={backup} onChange={setBackup} />
+          )}
+          {mode === "new" && (
+            <>
+              <label className="field">
+                Project name
+                <input value={name} onChange={(e) => setName(e.target.value)} required />
+              </label>
+              <label className="field">
+                Your name, as colleagues will see it
+                <input value={coder} onChange={(e) => setCoder(e.target.value)} required />
+              </label>
+              <small>Strand keeps the project on this device. You choose later whether to share it.</small>
+            </>
+          )}
+          <button className="primary" disabled={busy}>
+            {busy ? "Working…" : { new: "Create project", join: "Join project", restore: "Restore project" }[mode]}
+          </button>
+        </form>
+      )}
       {removing && (
-        <Dialog title={`Remove “${removing.name}” from this iPad?`} onClose={() => setRemoving(null)}>
-          <p className={removing.unshared ? "warning" : undefined}>
-            {removing.unshared
-              ? "It contains work that hasn't been synced. That work will be lost for good, along with the original PDFs you imported here."
-              : "Your work is safe in the shared location, and you can join the project again. Original PDFs you imported here will be deleted."}
+        <Dialog title={`Remove “${removing.name}” from this device?`} onClose={() => setRemoving(null)}>
+          <p className={only ? "warning" : undefined}>
+            {!removing.has_folder
+              ? "This project was never shared, so this is the only copy. It will be lost for good unless you have a backup."
+              : only
+                ? "It holds private memos or work you haven't shared. That will be lost for good unless you have a backup."
+                : "Your work is safe in the shared folder, and you can join the project again."}
+            {" "}Original files you imported here will be deleted.
           </p>
           <div className="actions">
             <button onClick={() => setRemoving(null)}>Keep it</button>
             <button
               className="danger"
               onClick={async () => {
-                await run(() => api.removeKeptProject(removing.path));
+                await run(() => api.removeProject(removing.path));
                 setRemoving(null);
-                props.onKeptChanged();
+                props.onChanged();
               }}
             >
               Remove project
@@ -181,48 +177,7 @@ export function Welcome(props: {
           </div>
         </Dialog>
       )}
-      {!kept && mode === "open" && recents().length > 0 && (
-        <section>
-          <h2>Recent</h2>
-          <ul className="recent">
-            {recents().map((r) => (
-              <li key={r.path}>
-                <button onClick={() => go(() => api.openProject(r.path))}>
-                  {r.name}
-                  <small>{r.path}</small>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
     </div>
-  );
-}
-
-export function SignInFields(p: {
-  username: string;
-  setUsername: (v: string) => void;
-  password: string;
-  setPassword: (v: string) => void;
-}) {
-  return (
-    <>
-      <label className="field">
-        Username
-        <input autoCapitalize="off" autoCorrect="off" value={p.username} onChange={(e) => p.setUsername(e.target.value)} required />
-      </label>
-      <label className="field">
-        Password or access token
-        <input
-          type="password"
-          value={p.password}
-          onChange={(e) => p.setPassword(e.target.value)}
-          required
-        />
-        <small>GitHub and most university GitLab servers need an access token. It is forgotten when you close the project.</small>
-      </label>
-    </>
   );
 }
 
@@ -234,7 +189,7 @@ export function Join(props: { snap: Snapshot; run: Run; onJoin: (snap: Snapshot)
   };
   return (
     <div className="welcome">
-      <h1>{props.snap.project.name}</h1>
+      <h1>{props.snap.name}</h1>
       <p>Who are you in this project? Your coding is kept separate from everyone else's.</p>
       <form
         onSubmit={(e) => {

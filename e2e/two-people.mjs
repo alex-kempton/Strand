@@ -1,6 +1,6 @@
-// Drives two real copies of the app, sharing through a folder. Ana uses it as on
-// a computer; Ben as on an iPad held upright: Strand keeps his projects, and he
-// selects by touch.
+// Drives two real copies of the app. Ana and Ben each have their own copy of the
+// shared folder, and `carry` does what OneDrive or Nextcloud would. Ben has a
+// narrow window and selects by touch. Cy uses the app as on an iPad, alone.
 //
 // Linux only: needs WebKitWebDriver (Debian/Ubuntu: webkit2gtk-driver) and a
 // display (use xvfb-run on a server). Build the app first:
@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -188,12 +188,19 @@ class Person {
       css,
     );
   }
-  async sync() {
-    await this.click("#sync");
-    await this.find("dialog h2", "Synced");
+  /** Press Share, and return what is said afterwards. */
+  async share(note = "") {
+    await this.click("#share");
+    if (note) await this.type("#note", note);
+    await this.click("#share-now:not(:disabled)");
+    await this.find("dialog h2", "Shared");
     const said = await this.text("dialog");
-    await this.click("#sync-close");
+    await this.click("#share-close");
     return said;
+  }
+  /** Look for colleagues' work now, as when returning to the window. */
+  look() {
+    return this.run(`window.dispatchEvent(new Event("focus"))`);
   }
   async shot(name) {
     if (!shots) return;
@@ -209,14 +216,32 @@ class Person {
 }
 
 const people = [];
+const folderOf = (p) => join(dir, `${p.name} shared`);
+/** Bring files to a colleague, as OneDrive or Nextcloud would. */
+async function carry(from, to) {
+  cpSync(folderOf(from), folderOf(to), { recursive: true });
+  await to.look();
+}
+/** Everything readable in the files that `p` has written or received. */
+const inFolder = (p) =>
+  readdirSync(folderOf(p), { recursive: true, withFileTypes: true })
+    .filter((f) => f.isFile())
+    .map((f) => readFileSync(join(f.parentPath, f.name), "utf8"))
+    .join("\n");
+const memoText = (p) =>
+  p.run(`return [...document.querySelectorAll("#memo-text .cm-line")].map((l) => l.innerText.replace(/[\\n\\u200b]/g, "")).join("\\n")`);
+
 try {
   const pdf = join(dir, "Interview 1.pdf");
   writeFileSync(pdf, samplePdf(), "latin1");
-  const shared = join(dir, "shared");
-  mkdirSync(shared);
 
-  const [ana, ben] = await Promise.all([Person.start("Ana", 4551), Person.start("Ben", 4552, { STRAND_KEEPS_PROJECTS: "1" })]);
-  people.push(ana, ben);
+  const [ana, ben, cy] = await Promise.all([
+    Person.start("Ana", 4551),
+    Person.start("Ben", 4552),
+    Person.start("Cy", 4553, { STRAND_LIKE_IPAD: "1" }),
+  ]);
+  people.push(ana, ben, cy);
+  for (const p of [ana, ben]) mkdirSync(folderOf(p));
   await ben.call("POST", "/window/rect", { x: 0, y: 0, width: 820, height: 1100 });
 
   // Ana makes a project and imports an interview.
@@ -224,9 +249,8 @@ try {
   await ana.click("[role=tab]", "New project");
   await ana.field("Project name", "Patient experience");
   await ana.field("Your name", "Ana");
-  await ana.field("Empty folder", join(dir, "ana-project"));
   await ana.click("button.primary", "Create project");
-  await ana.find("#sync");
+  await ana.find("#share");
   await ana.type(".file-button input", pdf);
   await ana.find("canvas");
   await ana.click(".tools button", "Remove headers");
@@ -257,18 +281,22 @@ try {
   await ana.find("mark", "I never felt safe");
   await ana.code("I started to trust her", "Trust");
 
-  // She shares it through a folder.
-  await ana.click("#sync");
-  await ana.type("#target", shared);
+  // She shares it through a folder, after agreeing to what that means.
+  await ana.click("#share");
+  await ana.type("#folder", folderOf(ana));
+  await ana.find("#share-now:disabled");
+  await ana.find("dialog .warning", "can't be undone");
   await ana.click("#allowed");
-  await ana.shot("4-connect");
-  await ana.click("button", "Connect and sync");
-  await ana.find("dialog h2", "Synced");
-  await ana.click("#sync-close");
+  await ana.shot("4-share");
+  await ana.click("#share-now:not(:disabled)");
+  await ana.find("dialog h2", "Shared");
+  await ana.click("#share-close");
+  await ana.find("#share:not(:has(.count))");
 
   // Ben joins and reads the same passage differently.
+  cpSync(folderOf(ana), folderOf(ben), { recursive: true });
   await ben.click("[role=tab]", "Join a shared project");
-  await ben.field("Repository address", shared);
+  await ben.type("#join-folder", folderOf(ben));
   await ben.click("button.primary", "Join project");
   await ben.find("h1", "Patient experience");
   await ben.type("form input", "Ben");
@@ -283,7 +311,7 @@ try {
   // A trackpad or mouse works on an iPad too.
   await ben.select("felt safe there");
   await ben.type("#pick-code", "Trust\uE007");
-  await ben.find("#sync .count", "4");
+  await ben.find("#share .count", "4");
   await ben.click("mark", "felt safe there");
   await ben.find("aside strong", "Trust");
   await ben.shot("5-overlap");
@@ -297,18 +325,28 @@ try {
       await p.find("#save-code:disabled");
     }),
   );
-  await ana.sync();
-  await ben.click("#sync");
-  await ben.find("legend", "definition");
-  assert.match(await ben.text("dialog"), /Ana/);
-  await ben.click("input[value=theirs]");
-  await ben.shot("6-conflict");
-  await ben.click("#resolve");
-  await ben.find("dialog h2", "Synced");
-  await ben.click("#sync-close");
-  await ana.sync();
-  assert.match(await ana.sync(), /up to date/);
+  await ana.share("I defined trust");
+  await carry(ana, ben);
+  // Nothing interrupts Ben, but he can see that something waits.
+  await ben.find("#waiting .count", "1");
+  assert(!(await ben.run("return Boolean(document.querySelector('dialog'))")));
+  await ben.shot("6-waiting");
+  await ben.click("#waiting");
+  await ben.find("dialog legend", "Trust: definition");
+  await ben.click("dialog .option", "Relying on a person");
+  await ben.shot("6-decide");
+  await ben.click("dialog .decide:not(:disabled)");
+  await ben.find("dialog", "Nothing is waiting any more");
+  await ben.click("#waiting-close");
+  // His first time sharing, he has to agree too.
+  await ben.click("#share");
+  await ben.click("#allowed");
+  await ben.click("#share-now:not(:disabled)");
+  await ben.find("dialog h2", "Shared");
+  await ben.click("#share-close");
+  await carry(ben, ana);
 
+  await ana.find("main h2", "2 passages");
   for (const p of [ana, ben]) {
     await p.open(".codes button", "Trust");
     const definition = await p.run("return document.querySelector('#definition').value");
@@ -316,7 +354,7 @@ try {
     await p.find("main h2", "2 passages");
   }
   await ana.click("button", "Show history");
-  await ana.find(".history", "kept Ana's definition");
+  await ana.find(".history", "kept Ana's");
   await ana.shot("7-code");
 
   // Ana can jump to Ben's passage but not remove it.
@@ -343,37 +381,55 @@ try {
   await ana.click("[aria-label='Add a memo']");
   await ana.type("[aria-label=Title]", "What is trust?", { clear: true });
   await ana.type("#memo-text", "First idea.\uE007\uE007Second idea.");
-  // Straight to syncing, without waiting for it to save itself.
-  await ana.sync();
-  await ben.sync();
+  // Straight to sharing, without waiting for it to save itself.
+  await ana.share();
+  await carry(ana, ben);
   await ben.open(".memos button", "What is trust?");
   await ben.find("#memo-text", "Second idea.");
-  const written = (p) => {
-    const [root] = p === ana ? [join(dir, "ana-project")] : [join(dir, "Ben/data")];
-    const file = readdirSync(root, { recursive: true }).find((f) => f.endsWith("text.md"));
-    return readFileSync(join(root, file), "utf8");
-  };
-  assert.equal(written(ben), "First idea.\n\nSecond idea.\n");
+  assert.equal((await memoText(ben)).trim(), "First idea.\n\nSecond idea.");
+  await ben.find(".privacy", "can't be made private again");
 
-  // Both change the same paragraph, and keep both versions.
+  // Both change the same paragraph. Ben is still typing when Ana's arrives.
   await ana.write(" Ana adds this.");
+  await ana.share();
   await ben.write(" Ben adds that.");
-  await ana.sync();
-  await ben.click("#sync");
-  await ben.click("input[value=both]");
-  await ben.shot("11-memo-conflict");
-  await ben.click("#resolve");
-  await ben.find("dialog h2", "Synced");
-  await ben.click("#sync-close");
-  await ana.sync();
+  await carry(ana, ben);
+  await ben.find("#versions", "2 versions");
+  await ben.press(" And more.");
+  await ben.find(".memo-view [role=status]", "Saved");
+  await ben.find("#memo-text", "Ben adds that. And more.");
+  await ben.click("#versions [role=tab]", "Ana");
+  await ben.find("#memo-text", "Ana adds this.");
+  await ben.shot("11-memo-versions");
+  await ben.click("#keep-all");
+  await ben.find(".memo-view:not(:has(#versions))");
+  await ben.share();
+  await carry(ben, ana);
   for (const p of [ana, ben]) {
-    const text = written(p);
-    assert(text.includes("Ana adds this.") && text.includes("Ben adds that."), text);
     await p.find("#memo-text", "Ana adds this.");
+    await p.find("#memo-text", "Ben adds that. And more.");
   }
   await ana.click("button", "Show history");
-  await ana.find(".history", "kept both");
+  await ana.find(".history", "combined Ana's and their own text");
   await ana.shot("12-memo");
+
+  // Ana keeps a memo private, and links to it from the shared one.
+  await ana.click("[aria-label='Add a memo']");
+  await ana.find(".memos button[aria-current]", "Untitled memo");
+  await ana.type("[aria-label=Title]", "Doubts about Ben", { clear: true });
+  await ana.type("#memo-text", "Are they too quick?");
+  await ana.click("#private");
+  await ana.find(".privacy", "Only on this computer");
+  await ana.find(".memos button", "private");
+  await ana.shot("21-private");
+  await ana.open(".memos button", "What is trust?");
+  await ana.find(".memos button[aria-current]", "What is trust?");
+  await ana.write("\uE007\uE007See [[Doubts");
+  await ana.find(".cm-tooltip-autocomplete li", "Doubts about Ben");
+  await sleep(200);
+  await ana.press("\uE007");
+  await ana.find(".chip.memo", "Doubts about Ben");
+  await ana.find(".memo-view [role=status]", "Saved");
 
   // Ana links to a code while writing, by typing.
   await ana.write("\uE007\uE007Compare [[Barr");
@@ -389,7 +445,7 @@ try {
   await ana.select("one nurse who listened");
   await ana.click(".picker .switch");
   await ana.shot("14-quote");
-  await ana.type("#pick-code", "\uE007");
+  await ana.type("#pick-code", "What is trust?\uE007");
   await ana.find(".toast", "What is trust?");
   await ana.find("mark.quoted", "one nurse who listened");
   await ana.click("mark.quoted");
@@ -425,8 +481,8 @@ try {
   await ana.press("But is asking the same as trusting?");
   await ana.find("mark.quoted", "could ask questions");
   assert.match(
-    written(ana),
-    /first\.\nThen trust follows\.\n\n> could ask questions\n> \[Interview 1, p\. 2\]\(strand:passage\/\S+\)\n\n/,
+    await memoText(ana),
+    /first\.\nThen trust follows\.\n\ncould ask questions\nInterview 1, p\. 2\n\nBut is asking the same as trusting\?\n/,
   );
 
   // She reads a passage, returns to it, and both readings stay.
@@ -447,9 +503,13 @@ try {
   await ana.shot("19-readings");
 
   // Ben sees the quote and the link too, by touch-sized screen.
-  await ana.sync();
-  await ben.sync();
+  await ana.share();
+  await carry(ana, ben);
   await ben.find(".chip.code", "Closed doors");
+  // The private memo stayed with Ana, title and all.
+  await ben.find(".chip.memo", "private memo");
+  assert(!inFolder(ben).includes("Doubts"));
+  assert(!inFolder(ben).includes("too quick"));
   await ben.shot("17-memo-narrow");
   await ben.click(".chip.passage");
   await ben.find("main.split mark.quoted", "one nurse who listened");
@@ -463,26 +523,107 @@ try {
   await ben.find(".readings li:nth-child(3)", "Ben");
   assert(await ben.visible(".text .focus"), "Ben can see the passage he is reading");
   await ben.shot("20-beside-narrow");
-  await ben.sync();
-  await ana.sync();
+  await ben.share();
+  await carry(ben, ana);
   await ana.find(".readings li:nth-child(3)", "I hear anger here.");
 
-  // The original files stayed with Ana.
-  const originals = readdirSync(join(dir, "ana-project/.strand/originals")).map((f) => f.slice(-4));
-  assert.deepEqual(originals.sort(), [".pdf", ".txt"]);
-  const bens = readdirSync(join(dir, "Ben/data"), { recursive: true });
-  assert(bens.some((f) => f.endsWith("content.txt")));
-  assert(!bens.some((f) => f.endsWith(".pdf")));
+  // Everything is shared, so both see the same project check.
+  const checks = [];
+  for (const p of [ana, ben]) {
+    await p.click("#share");
+    await p.find("dialog", "Everything has been shared");
+    checks.push(await p.text(".fingerprint"));
+    await p.click("#share-cancel");
+  }
+  assert.match(checks[0], /^[0-9a-f]{4} [0-9a-f]{4}$/);
+  assert.equal(checks[0], checks[1]);
 
-  // Ben's project is in his list, and can be removed from there.
+  // A stray copy is ignored, and mentioned without interrupting.
+  const share = readdirSync(folderOf(ana), { recursive: true }).find((f) => f.endsWith(".strand"));
+  cpSync(join(folderOf(ana), share), join(folderOf(ana), share.replace(".strand", " (conflicted copy).strand")));
+  await ana.look();
+  await ana.find("#share .attention");
+  await ana.click("#share");
+  await ana.find("#folder-messages li");
+  await ana.shot("22-messages");
+  await ana.click("#share-cancel");
+
+  // The original files stayed with Ana.
+  const files = (p) => readdirSync(join(dir, p.name, "data"), { recursive: true }).map(String);
+  const originals = files(ana).filter((f) => /originals\/./.test(f)).map((f) => f.slice(-4));
+  assert.deepEqual(originals.sort(), [".pdf", ".txt"]);
+  assert(!files(ben).some((f) => /originals\/./.test(f)));
+  assert(!inFolder(ana).includes("Maria"));
+
+  // Ana makes a backup, codes something, and is reminded that it isn't shared.
+  const backup = join(dir, "backup.strandbackup");
+  await ana.click("button", "Back up…");
+  await ana.type("#backup-path", backup);
+  await ana.click("#back-up");
+  await ana.find("dialog h2", "Backed up");
+  await ana.click("#backup-close");
+  await ana.open(".codes button", "Safety");
+  await ana.type("#definition", "Not being harmed");
+  await ana.click("#save-code");
+  await ana.find("#save-code:disabled");
+  await ana.click("button", "Close project");
+  await ana.find("dialog h2", "Close without sharing?");
+  await ana.shot("23-closing");
+  await ana.click("#close-anyway");
+  await ana.find(".recent button", "1 not shared yet");
+
+  // The backup holds the private memo, but not the later change.
+  await ana.click("[role=tab]", "Restore a backup");
+  await ana.type("#restore-path", backup);
+  await ana.click("button.primary", "Restore project");
+  await ana.open(".memos button", "Doubts about Ben");
+  await ana.find("#memo-text", "Are they too quick?");
+  await ana.open(".codes button", "Safety");
+  assert.equal(await ana.run("return document.querySelector('#definition').value"), "");
+  await ana.click("button", "Close project");
+
+  // Ben can remove his copy, because everything in it is shared.
   await ben.click("button", "Close project");
   await ben.find(".recent button", "Patient experience");
-  await ben.shot("9-kept");
+  await ben.shot("9-projects");
   await ben.click(".recent button", "Remove");
-  await ben.find("dialog", "safe in the shared location");
+  await ben.find("dialog", "safe in the shared folder");
   await ben.click("dialog button.danger");
   await ben.find(".recent", "No projects yet");
-  assert(!readdirSync(join(dir, "Ben/data"), { recursive: true }).some((f) => f.endsWith("content.txt")));
+  assert(!files(ben).some((f) => f.endsWith("project.db")));
+
+  // On iPad, everything but sharing works.
+  assert(!(await cy.text(".tabs")).includes("Join"));
+  await cy.click("[role=tab]", "New project");
+  await cy.field("Project name", "On my own");
+  await cy.field("Your name", "Cy");
+  await cy.click("button.primary", "Create project");
+  await cy.type(".file-button input", notes);
+  await cy.click("button", "Freeze text…");
+  await cy.click("#freeze");
+  await cy.touchSelect("closed");
+  await cy.type("#pick-code", "Barriers\uE007");
+  await cy.find("mark", "closed");
+  assert(!(await cy.run("return Boolean(document.querySelector('#share'))")));
+  await cy.click("button", "Back up…");
+  await cy.click("#back-up");
+  await cy.find("dialog", "On my own 1.strandbackup");
+  await cy.click("#backup-close");
+  await cy.click("button", "Close project");
+  await cy.click("[role=tab]", "Restore a backup");
+  await cy.click(".recent button", "On my own 1");
+  await cy.open(".sources button", "Field notes");
+  await cy.find("mark", "closed");
+
+  // A project from before is shown, but neither opened nor changed.
+  const before = join(dir, "Cy/data/org.strand.coding/projects/before");
+  mkdirSync(before);
+  writeFileSync(join(before, "project.json"), '{"strand":1,"name":"Old study"}');
+  await cy.click("button", "Close project");
+  await cy.find("#old-projects li", "Old study");
+  await cy.shot("24-old");
+  assert.deepEqual(readdirSync(before), ["project.json"]);
+
   console.log("Two people coded, disagreed, and ended up with the same project.");
 } catch (e) {
   for (const p of people) await p.shot(`failed-${p.name}`).catch(() => {});

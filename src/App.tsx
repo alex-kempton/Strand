@@ -1,15 +1,18 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, asFailure, type HistoryEntry, type Kept, type Snapshot } from "./api";
+import { api, problem, type HistoryEntry, type Home, type Snapshot } from "./api";
+import { BackupDialog } from "./BackupDialog";
 import { CodeTree } from "./CodeTree";
 import { CodeView } from "./CodeView";
+import { Waiting, waiting } from "./Decisions";
 import { TEXT_FILES } from "./files";
 import { Importer } from "./Importer";
 import type { Target } from "./links";
 import type { Insert } from "./MemoEditor";
 import { MemoView } from "./MemoView";
 import { Reader } from "./Reader";
-import { SyncDialog } from "./SyncDialog";
-import { Dialog, when } from "./ui";
+import { ShareDialog } from "./ShareDialog";
+import { changes, Dialog, when } from "./ui";
 import { Join, Welcome } from "./Welcome";
 
 export type View =
@@ -23,15 +26,19 @@ export type View =
 /** Run something that may fail; failures are shown to the user. */
 export type Run = <T>(work: () => Promise<T>) => Promise<T | undefined>;
 
+/** How often to look for colleagues' work, besides when the window is used again. */
+const LOOK_EVERY = 30_000;
+
 export function App() {
-  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [snap, showSnap] = useState<Snapshot | null>(null);
   const [view, setView] = useState<View>(null);
   const [error, setError] = useState<string | null>(null);
   const [coder, setCoder] = useState("");
-  // Undefined until we know whether this device lets people choose folders.
-  const [kept, setKept] = useState<Kept[] | null | undefined>();
+  const [home, setHome] = useState<Home | null>(null);
   const [listOpen, setListOpen] = useState(() => window.innerWidth > 1000);
-  const [syncing, setSyncing] = useState(false);
+  const [dialog, setDialog] = useState<"share" | "waiting" | "backup" | null>(null);
+  // Asked to close the window or the project while something isn't shared or saved.
+  const [closing, setClosing] = useState<{ what: "window" | "project"; unsaved: boolean } | null>(null);
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
 
   const run: Run = useCallback(async (work) => {
@@ -39,20 +46,88 @@ export function App() {
     try {
       return await work();
     } catch (e) {
-      setError(asFailure(e).message);
+      setError(problem(e));
       return undefined;
     }
   }, []);
 
-  const refreshKept = useCallback(() => {
-    void run(async () => setKept(await api.keptProjects()));
+  const latest = useRef<Snapshot | null>(null);
+  /** Never goes back to an older snapshot, whichever arrives last. */
+  const setSnap = useCallback((next: Snapshot) => {
+    if (latest.current && latest.current.revision > next.revision) return;
+    latest.current = next;
+    showSnap(next);
+  }, []);
+
+  const refreshHome = useCallback(() => {
+    void run(async () => setHome(await api.home()));
   }, [run]);
   useEffect(() => {
-    if (!snap) refreshKept();
-  }, [snap, refreshKept]);
+    if (!snap) refreshHome();
+  }, [snap, refreshHome]);
 
-  // Set by an open memo: saves what has been typed so far.
-  const flush = useRef<(() => Promise<void>) | null>(null);
+  // Colleagues' work arrives by itself, without getting in the way.
+  const path = snap?.path;
+  const folder = snap?.folder;
+  useEffect(() => {
+    if (!path || !folder) return;
+    let looking = false;
+    let stopped = false;
+    const look = async () => {
+      if (looking) return;
+      looking = true;
+      try {
+        const next = await api.receive();
+        if (next && !stopped) setSnap(next);
+      } catch (e) {
+        if (!stopped) setError(problem(e));
+      }
+      looking = false;
+    };
+    void look();
+    const timer = setInterval(look, LOOK_EVERY);
+    window.addEventListener("focus", look);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      window.removeEventListener("focus", look);
+    };
+  }, [path, folder, setSnap]);
+
+  // Set by an open memo: saves what has been typed so far, and says if it could.
+  const flush = useRef<(() => Promise<boolean>) | null>(null);
+
+  const closeNow = useCallback(
+    async (what: "window" | "project") => {
+      if (what === "window") return getCurrentWindow().destroy();
+      await run(async () => {
+        await api.closeProject();
+        latest.current = null;
+        showSnap(null);
+        setView(null);
+        setCoder("");
+        setClosing(null);
+      });
+    },
+    [run],
+  );
+  /** Close, unless there is something to mention first. */
+  const close = useCallback(
+    async (what: "window" | "project") => {
+      const unsaved = (await flush.current?.()) === false;
+      const now = latest.current;
+      if (unsaved || (now?.folder && now.unshared > 0)) setClosing({ what, unsaved });
+      else await closeNow(what);
+    },
+    [closeNow],
+  );
+  useEffect(() => {
+    const listening = getCurrentWindow().onCloseRequested((e) => {
+      e.preventDefault();
+      void close("window");
+    });
+    return () => void listening.then((stop) => stop());
+  }, [close]);
 
   // Set by an open memo: puts a quote where the user is writing.
   const insert = useRef<Insert | null>(null);
@@ -97,18 +172,18 @@ export function App() {
     </div>
   );
 
-  if (kept === undefined) return <>{alert}</>;
+  if (!home) return <>{alert}</>;
   if (!snap) {
     return (
       <>
         {alert}
-        <Welcome run={run} kept={kept} onKeptChanged={refreshKept} onOpen={setSnap} />
+        <Welcome run={run} home={home} onChanged={refreshHome} onOpen={setSnap} />
       </>
     );
   }
   if (!snap.me) return <>{alert}<Join snap={snap} run={run} onJoin={setSnap} /></>;
 
-  // Ignore a view whose item has gone (for example after a sync).
+  // Ignore a view whose item has gone (for example because a colleague deleted it).
   const source = view?.kind === "source" && snap.sources.find((s) => s.id === view.id);
   const code = view?.kind === "code" && snap.codes.find((c) => c.id === view.id);
   const memoId = view?.kind === "memo" ? view.id : beside;
@@ -146,7 +221,7 @@ export function App() {
         >
           {listOpen ? "Hide list" : "Show list"}
         </button>
-        <strong className="project-name">{snap.project.name}</strong>
+        <strong className="project-name">{snap.name}</strong>
         <label>
           Work by{" "}
           <select value={coder} onChange={(e) => setCoder(e.target.value)}>
@@ -159,31 +234,52 @@ export function App() {
           </select>
         </label>
         <span className="spacer" />
-        <button onClick={() => run(async () => {
-              await flush.current?.();
-              setHistory(await api.history(null));
-            })}>History</button>
+        {waiting(snap) > 0 && (
+          <button id="waiting" onClick={() => setDialog("waiting")}>
+            To decide<span className="count">{waiting(snap)}</span>
+          </button>
+        )}
         <button
           onClick={() =>
             run(async () => {
               await flush.current?.();
-              await api.closeProject();
-              setSnap(null);
-              setView(null);
-              setCoder("");
+              setHistory(await api.history(null));
             })
           }
         >
-          Close project
+          History
         </button>
-        <button className="primary" id="sync"
+        <button
           onClick={async () => {
             await flush.current?.();
-            setSyncing(true);
-          }}>
-          Sync
-          {snap.unsynced > 0 && snap.remote && <span className="count">{snap.unsynced}</span>}
+            setDialog("backup");
+          }}
+        >
+          Back up…
         </button>
+        <button onClick={() => close("project")}>Close project</button>
+        {home.can_share && (
+          <button
+            className="primary"
+            id="share"
+            onClick={async () => {
+              await flush.current?.();
+              setDialog("share");
+            }}
+          >
+            Share
+            {snap.folder && snap.unshared > 0 && (
+              <span className="count" title={`${changes(snap.unshared)} not shared yet`}>
+                {snap.unshared}
+              </span>
+            )}
+            {snap.messages.length > 0 && (
+              <span className="count attention" title={snap.messages.join("\n")}>
+                !
+              </span>
+            )}
+          </button>
+        )}
       </header>
 
       <nav aria-label="Project" id="project-list" hidden={!listOpen}>
@@ -248,11 +344,12 @@ export function App() {
                   onClick={() => openMemo(m.id)}
                 >
                   <span className="label">{m.title}</span>
+                  {snap.private.includes(m.id) && <span className="tag">private</span>}
                 </button>
               </li>
             ))}
           </ul>
-          {snap.memos.length === 0 && <p className="hint">Notes on your thinking, shared and editable.</p>}
+          {snap.memos.length === 0 && <p className="hint">Notes on your thinking, to share or to keep private.</p>}
         </section>
       </nav>
 
@@ -353,7 +450,54 @@ export function App() {
         )}
       </main>
 
-      {syncing && <SyncDialog snap={snap} kept={kept !== null} onSnap={setSnap} onClose={() => setSyncing(false)} />}
+      {dialog === "share" && <ShareDialog snap={snap} onSnap={setSnap} onClose={() => setDialog(null)} />}
+      {dialog === "backup" && (
+        <BackupDialog snap={snap} choosePlace={home.can_share} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "waiting" && (
+        <Waiting
+          snap={snap}
+          onSnap={setSnap}
+          onOpenCode={(id) => {
+            setDialog(null);
+            go({ kind: "code", id });
+          }}
+          onOpenMemo={(id) => {
+            setDialog(null);
+            openMemo(id);
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {closing && (
+        <Dialog
+          title={closing.unsaved ? "Your memo couldn't be saved" : "Close without sharing?"}
+          onClose={() => setClosing(null)}
+        >
+          <p>
+            {closing.unsaved
+              ? "If you close now, what you typed last is lost. Copy it somewhere else first."
+              : `${changes(snap.unshared)} not shared yet. They are safe on this computer, but your colleagues can't see them.`}
+          </p>
+          <div className="actions">
+            <button onClick={() => setClosing(null)}>Cancel</button>
+            <button id="close-anyway" onClick={() => closeNow(closing.what)}>
+              Close anyway
+            </button>
+            {!closing.unsaved && home.can_share && (
+              <button
+                className="primary"
+                onClick={() => {
+                  setClosing(null);
+                  setDialog("share");
+                }}
+              >
+                Share…
+              </button>
+            )}
+          </div>
+        </Dialog>
+      )}
       {history && (
         <Dialog title="Project history" onClose={() => setHistory(null)}>
           <HistoryList entries={history} />
@@ -373,7 +517,7 @@ export function HistoryList({ entries }: { entries: HistoryEntry[] }) {
         <li key={i}>
           <span>{e.message}</span>
           <small>
-            {e.author}, {when(e.time)}
+            {e.author}, {when(e.at)}
           </small>
         </li>
       ))}

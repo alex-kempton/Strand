@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { HistoryList, type Run } from "./App";
-import { api, type Code, type Coding, type HistoryEntry, type Snapshot } from "./api";
+import { api, type Code, type CodeEdit, type Coding, type HistoryEntry, type Snapshot } from "./api";
 import { flatten } from "./CodeTree";
+import { DecisionCard, KeptCard } from "./Decisions";
 import { mentionedIn } from "./links";
 import { MentionedIn } from "./MentionedIn";
 
@@ -16,10 +17,19 @@ export function CodeView(props: {
   onOpenMemo: (id: string) => void;
 }) {
   const { code, snap, run } = props;
-  const [edits, setEdits] = useState<Partial<Code>>({});
+  const [edits, setEdits] = useState<Partial<CodeEdit>>({});
+  // The code when the user started editing: a colleague's work may arrive meanwhile.
+  const [base, setBase] = useState<Code | null>(null);
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
   const draft = { ...code, ...edits };
-  const changed = (Object.keys(edits) as (keyof Code)[]).some((k) => draft[k] !== code[k]);
+  const from = base ?? code;
+  const changed = (Object.keys(edits) as (keyof CodeEdit)[]).some((k) => draft[k] !== from[k]);
+  const edit = (change: Partial<CodeEdit>) => {
+    setBase(from);
+    setEdits({ ...edits, ...change });
+  };
+  const decisions = snap.decisions.filter((d) => d.item === code.id);
+  const open = (field: keyof CodeEdit) => decisions.some((d) => d.field === field);
 
   const below = new Set([code.id]);
   for (const { code: c } of flatten(snap.codes)) if (c.parent && below.has(c.parent)) below.add(c.id);
@@ -32,12 +42,27 @@ export function CodeView(props: {
 
   return (
     <div className="code-view">
+      {code.kept && <KeptCard id={code.id} what="code" kept={code.kept} snap={snap} run={run} onSnap={props.onSnap} />}
+      {decisions.length > 0 && (
+        <section>
+          <h2>You and a colleague changed the same thing</h2>
+          <p>Choose which version to keep, now or later. All of them stay in the history.</p>
+          {decisions.map((d) => (
+            <DecisionCard key={d.field} decision={d} snap={snap} onSnap={props.onSnap} />
+          ))}
+        </section>
+      )}
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          const next = await run(() => api.updateCode(draft));
+          const next = await run(() => {
+            const { name, definition, colour, parent } = { ...from, ...edits };
+            const before = { name: from.name, definition: from.definition, colour: from.colour, parent: from.parent };
+            return api.updateCode(code.id, { name, definition, colour, parent }, before, from.heads);
+          });
           if (next) {
             setEdits({});
+            setBase(null);
             setHistory(null);
             props.onSnap(next);
           }
@@ -47,14 +72,16 @@ export function CodeView(props: {
           <input
             type="color"
             aria-label="Colour"
+            disabled={open("colour")}
             value={draft.colour}
-            onChange={(e) => setEdits({ ...edits, colour: e.target.value })}
+            onChange={(e) => edit({ colour: e.target.value })}
           />
           <input
             className="code-name"
             aria-label="Name"
+            disabled={open("name")}
             value={draft.name}
-            onChange={(e) => setEdits({ ...edits, name: e.target.value })}
+            onChange={(e) => edit({ name: e.target.value })}
           />
         </div>
         <label className="field">
@@ -62,16 +89,18 @@ export function CodeView(props: {
           <textarea
             id="definition"
             rows={3}
+            disabled={open("definition")}
             placeholder="When should this code be used, and when not?"
             value={draft.definition}
-            onChange={(e) => setEdits({ ...edits, definition: e.target.value })}
+            onChange={(e) => edit({ definition: e.target.value })}
           />
         </label>
         <label className="field">
           Placed under
           <select
             value={draft.parent ?? ""}
-            onChange={(e) => setEdits({ ...edits, parent: e.target.value || null })}
+            disabled={open("parent")}
+            onChange={(e) => edit({ parent: e.target.value || null })}
           >
             <option value="">Top level</option>
             {flatten(snap.codes)

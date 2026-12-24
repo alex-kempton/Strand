@@ -18,6 +18,8 @@ type Open = (target: Target) => void;
 /** A link as people see it: the current name of what it points at. */
 class Chip extends WidgetType {
   readonly gone: boolean;
+  /** Someone's private memo, or a deleted one: there is no telling which. */
+  readonly hidden: boolean;
   readonly label: string;
   readonly colour: string | undefined;
 
@@ -29,7 +31,8 @@ class Chip extends WidgetType {
     super();
     const now = describe(link.target, names);
     this.gone = now === null;
-    this.label = now?.label ?? link.label;
+    this.hidden = this.gone && link.target.kind === "memo";
+    this.label = this.hidden ? "private memo" : (now?.label ?? link.label);
     this.colour = now?.colour;
   }
   override eq(other: Chip) {
@@ -42,7 +45,7 @@ class Chip extends WidgetType {
   }
   override toDOM() {
     const chip = document.createElement("a");
-    chip.className = `chip ${this.link.target.kind}${this.gone ? " gone" : ""}`;
+    chip.className = `chip ${this.link.target.kind}${this.hidden ? " hidden-memo" : this.gone ? " gone" : ""}`;
     if (this.colour) {
       const dot = chip.appendChild(document.createElement("span"));
       dot.className = "dot";
@@ -50,7 +53,9 @@ class Chip extends WidgetType {
     }
     chip.append(this.label);
     if (this.gone) {
-      chip.title = "This is no longer in the project";
+      chip.title = this.hidden
+        ? "This memo is on someone else's computer only, or was deleted"
+        : "This is no longer in the project";
     } else {
       chip.setAttribute("role", "link");
       chip.onclick = () => this.open.current(this.link.target);
@@ -208,7 +213,7 @@ export function MemoEditor(props: {
     };
   }, [insert]);
 
-  // Changes from elsewhere, such as a sync: replace only what differs, so the
+  // Changes from elsewhere, such as a colleague's: replace only what differs, so the
   // cursor stays where it was.
   useEffect(() => {
     const editor = view.current!;

@@ -82,7 +82,7 @@ export function Readings(props: {
             <button
               className="danger"
               onClick={async () => {
-                const next = await run(() => api.removeReading(source, removing.id));
+                const next = await run(() => api.removeReading(removing.id));
                 setRemoving(null);
                 if (next) onSnap(next);
               }}
