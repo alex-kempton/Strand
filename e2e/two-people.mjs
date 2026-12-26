@@ -721,6 +721,8 @@ try {
   await ana.shot("32-field-note");
   await ana.share();
   await carry(ana, ben);
+  // Once his app has taken it in.
+  await ben.find("mark.bears", "Nobody looks up");
 
   // Everything is shared, so both see the same project check.
   const checks = [];
