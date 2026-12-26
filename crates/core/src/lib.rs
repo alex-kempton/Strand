@@ -24,4 +24,5 @@ pub use folder::{Found, Search};
 pub use freeze::normalise;
 pub use id::{random_name, Id};
 pub use model::*;
+pub use store::old_project;
 pub use project::{CodeEdit, Glance, MemoBefore, NewSource, Project};

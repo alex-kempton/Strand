@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { joinLines, layOut, removeRepeated, replaceAll } from "./cleanup";
+import { joinLines, layOut, removeRepeated } from "./cleanup";
 import { segments, toCodePoints, toUtf16 } from "./offsets";
 
 test("bigger gaps become paragraph breaks", () => {
@@ -28,16 +28,6 @@ test("running headers and page numbers go, body text stays", () => {
 
 test("short documents only lose page numbers", () => {
   expect(removeRepeated(["Yes.\nPage 1 of 2", "Yes.\nPage 2 of 2"]).pages).toEqual(["Yes.", "Yes."]);
-});
-
-test("names are replaced as whole words, across line breaks", () => {
-  const { pages, count } = replaceAll(["Ann\nLee met Anna. ann lee's dog"], "Ann Lee", "[P1]");
-  expect(pages).toEqual(["[P1] met Anna. [P1]'s dog"]);
-  expect(count).toBe(2);
-});
-
-test("replacement text is literal and special characters are safe", () => {
-  expect(replaceAll(["Dr. X (Bob)"], "Dr. X", "$&").pages).toEqual(["$& (Bob)"]);
 });
 
 test("offsets convert both ways around emoji", () => {

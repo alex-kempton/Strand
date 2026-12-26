@@ -1,4 +1,4 @@
-# Project format, version 2
+# Project format, version 3
 
 **In short.** Everything people do is recorded as a small *change* that never
 alters afterwards. Each computer keeps all the changes it knows in a private
@@ -6,7 +6,30 @@ database and works out the project from them. "Share" writes your new changes as
 one new file in a folder that OneDrive or Nextcloud copies to your colleagues.
 Nobody ever writes to a file someone else wrote, or twice to the same file.
 
-Version 1 was a git repository. It is described in this file as it was in commit `9f1cf26`.
+In version 3 every source is a PDF, which is shared and read as it is. In version 2 a
+source was a text, and its PDF was never shared (this file in commit `6f8ab0c`). Version 1
+was a git repository (commit `9f1cf26`).
+
+## Sources
+
+A source is a PDF. Colleagues get exactly the same file, checked by its SHA-256. You read,
+select and code on its pages.
+
+**The text is read from the PDF once, when it is added, and stored beside it.** Everything
+that points into a source counts positions in that text, so an update to the software that
+reads PDFs can't move anyone's coding. It is tidied for quoting: broken lines are
+joined, words divided over two lines become whole, and headers, footers and page numbers
+are left out. The page always shows what the author wrote.
+
+To show a coding, Strand lines up the stored text with the words on the page by their
+letters, ignoring spaces, line breaks and hyphens at line ends (`src/align.ts`). This only affects what
+is shown, so it can be improved without a new format. If too little of a page matches, the page says so.
+
+- What isn't in the text, such as headers, pictures and handwriting, can't be coded.
+- A scan needs text recognition (OCR) before it can be added.
+- Strand can't remove names from a PDF. That has to happen before it is added.
+- The person who adds a source decides what its text is. Colleagues' computers check that
+  it is the same text everywhere, but not that it says what the PDF says.
 
 ## Changes
 
@@ -27,14 +50,14 @@ A change is one line of JSON:
 
 **Things are named after the change that created them.** A code's ID is the ID of
 its `add-code` change; the same goes for people, sources, memos, codings and
-readings, and for the project itself. A source's ID therefore covers its text's
-SHA-256, and frozen text can't be swapped.
+readings, and for the project itself. A source's ID therefore covers the SHA-256 of its
+PDF and of its text, and neither can be swapped.
 
 | Change | Contents besides `by`, `on`, `at` |
 |---|---|
 | `create-project` | `name` |
 | `add-person` | `name` (no `by`: this is the person) |
-| `add-source` | `title`, `sha256`, `length`, `pages`, `extractor`, `original_sha256` |
+| `add-source` | `title`, `pdf`, `sha256`, `length`, `pages`, `extractor` |
 | `add-code` | `name`, `definition`, `colour`, `parent` |
 | `edit-code` | `code`, `set` (one or more of the above), `replaces` |
 | `delete-code` | `code`, `replaces` |
@@ -46,12 +69,17 @@ SHA-256, and frozen text can't be swapped.
 | `remove-coding`, `remove-reading` | `removes`: only one's own |
 | `note` | `text`: the optional note given when sharing |
 
+For a source, `pdf` is the SHA-256 of the PDF and `sha256` that of its text. `length` is how
+long the text is, `pages` where each page starts in it, and `extractor` what read it.
+
 `start` and `end` count **Unicode code points**, and `end` is exclusive, as before.
-The quoted words aren't repeated, so a participant's words are only in the text file and
+The quoted words aren't repeated, so a participant's words are only in the PDF, its text and
 in whatever people write themselves.
 
 **A change depends on every change it mentions.** Until all of those are here it
 is *held*: kept, but not used. Links inside a memo's text don't count.
+A source also waits for its text, but not for its PDF, which can be large. Until that
+arrives, the source is listed without its pages.
 
 `at` is only for showing dates and putting lists in order. It never decides
 anything, so a wrong clock can't lose work.
@@ -123,7 +151,8 @@ A change is always listed after those it depends on, even if a clock was wrong.
 ## The shared folder
 
 ```
-people/<person>/<device>/texts/<sha256>.txt          one frozen text
+people/<person>/<device>/pdfs/<sha256>.pdf           one PDF
+people/<person>/<device>/texts/<sha256>.txt          the text of a PDF
 people/<person>/<device>/000007-<checksum>.strand    one press of "Share" (more if over 50 MB)
 ```
 
@@ -131,13 +160,13 @@ Folder names are the first 16 characters of the person's ID, and 16 random ones 
 the device. The names of people and computers don't appear in them. Paths stay
 short because OneDrive limits their length. Only a device itself writes in its folder.
 
-`content.txt` is now `texts/<sha256>.txt`: UTF-8, NFC, `\n` line endings, never
-changed, and checked against its name every time it is read from the folder.
+PDFs and texts are never changed, and checked against their name every time they are read
+from the folder. Texts are UTF-8, NFC, with `\n` line endings.
 
 A share file is plain text:
 
 ```
-{"strand":2,"project":"<id>","person":"<id>","device":"<id>","number":7,"previous":"<checksum of number 6>"}
+{"strand":3,"project":"<id>","person":"<id>","device":"<id>","number":7,"previous":"<checksum of number 6>"}
 …one change per line…
 {"changes":12,"sha256":"<checksum of everything above>"}
 ```
@@ -155,7 +184,7 @@ A share file is plain text:
 1. Save everything still being typed.
 2. In one step in the database, fix the exact contents of the new file and use up its number.
 3. Read it back with the same checks a colleague's computer will do.
-4. Write new texts first, then the share file. Each is written under a temporary
+4. Write new PDFs and texts first, then the share file. Each is written under a temporary
    name (`~strand-….tmp`) and renamed when complete, never over an existing file.
 5. Note that it was written. After a crash, steps 4 and 5 are repeated with the same contents.
 
@@ -169,13 +198,15 @@ overwritten, and colleagues receive both.
 ### Receiving
 
 This happens on opening a project, on returning to the window, and every 30
-seconds, in the background. Strand only opens files it hasn't used yet.
+seconds, in the background. Strand only opens files it hasn't used yet. PDFs that are
+still missing come last, so that they don't hold up anything else.
 
 | What it finds | What it does |
 |---|---|
 | Incomplete, damaged, or being downloaded | Tries again later. Says so if it lasts |
 | Online-only | Opens it, which asks OneDrive or Nextcloud to download it |
 | Depends on something that isn't here | Holds it: "Waiting for a file from Ben" |
+| A PDF that is missing or incomplete | Everything else goes on. Says which one is missing |
 | Made by a newer Strand, or containing anything unknown | Holds it and asks you to update |
 | Breaks a rule below | Refuses that change and whatever depends on it, and says whose file it was in |
 | A conflicted copy or any other unexpected file | Ignores it and says so. It can't hold anything new, because different files never share a name |
@@ -191,14 +222,15 @@ up-to-date computer.
 Anyone who can write to the folder can put anything in it. The verdict on a change
 depends only on the change and what it mentions, so it is the same on every computer.
 
-| Checks in version 1 | In version 2 |
+| Checks in version 1 | Now |
 |---|---|
 | Right project, known format | Kept |
 | No links; only expected paths | Kept. Links to other files are never followed |
-| Size limits: 50 MB for a text, 1 MB for other data | Kept, plus limits on share files and memo text. Part of the format, so equal everywhere |
+| Size limits: 50 MB for a text, 1 MB for other data | Kept, plus limits on share files, memo text and PDFs (200 MB). Part of the format, so equal everywhere |
 | ID matches its path | Follows from how IDs are made |
 | Text matches its SHA-256, its length and its page starts | Kept |
-| A frozen source can't change or disappear | Follows from how IDs are made |
+| *New* | A PDF is only used if it matches its SHA-256. Its contents aren't trusted: Strand shows its pages, but runs nothing in it and follows no links |
+| A source can't change or disappear | Follows from how IDs are made |
 | Quote matches the text | Becomes: the passage lies within the text and isn't empty |
 | Coder, code and source exist | Kept: otherwise the change is held |
 | Valid colour, both halves of a memo, readable text | Kept, except that a memo no longer has halves |
@@ -216,9 +248,9 @@ Strand keeps each project in its own storage, not in a folder you choose. A data
 inside OneDrive can get damaged, and this makes that impossible to do by accident:
 
 ```
-project.db                 changes, frozen texts, share files being written, private memos, settings
-originals/<source>.pdf     original files; never shared
-copies/                    daily copies of the database, at most five
+project.db                 changes, texts of sources, share files being written, private memos, settings
+pdfs/<sha256>.pdf          the PDFs
+copies/                    daily copies of the database, without PDFs, at most five
 lock                       makes sure that only one window uses the project
 ```
 
@@ -226,13 +258,12 @@ lock                       makes sure that only one window uses the project
   shows it as saved. Only you can open the folder, and only one window can use it.
 - Colleagues' changes are copied into it. Work continues without the shared folder.
 - Unshared memo edits made within ten minutes are saved as one change, as now.
-- **Back up…** saves one file with everything, including unshared changes and
-  private memos. Including originals is a separate choice, off at first, because they
-  may hold real names. Strand refuses to save a backup in the shared folder.
+- **Back up…** saves one file with everything, including PDFs, unshared changes and
+  private memos. Strand refuses to save a backup in the shared folder.
 - The daily copies help against damage, not against a lost computer.
 - A restored backup doesn't know the shared folder, so you choose it again.
 - A source can be removed completely until it is first shared, with all coding and
-  readings of it. The daily copies are renewed, so that it isn't in there either.
+  readings of it, and its PDF. The daily copies are renewed, so that it isn't in there either.
 - If the database is lost, joining again from the shared folder brings back
   everything that was shared.
 
@@ -261,6 +292,8 @@ computer either; a backup file is the only way to move them.
   write in someone else's name.
 - **Take anything back.** What was shared stays in colleagues' copies.
 - **Hide your working times.** Every change has a time, readable by everyone in the folder.
+- **Take names out of a PDF**, or notice all of them. The check when adding one searches its
+  words, properties, bookmarks, forms and comments, but not pictures or files attached to it.
 - **Keep things secret from whoever runs the storage.** Files aren't encrypted.
 - **Share from an iPad, for now.** The iPad app works alone.
 
@@ -271,6 +304,8 @@ computer either; a backup file is the only way to move them.
 | A computer breaks before sharing | Unshared count, reminder on closing, backup file | Anything since the last share or backup is lost |
 | Someone deletes or moves the shared folder | Every computer has a full copy and can share it again | Work others hadn't received yet may need its author's computer |
 | Two versions of Strand calculate differently | Fixed examples; any change to the rules raises the format number | A mistake here would be the most serious kind: people would see different projects without knowing. The "project check" shown when sharing is the same for everyone with the same project |
+| A name is overlooked in a PDF | Warning and search before adding; removing is possible until it is shared | After that, it stays in colleagues' copies |
+| A later version reads a page differently | Positions refer to the stored text, which is lined up by its letters | On a very different page some marks may not show. The page says so, and quotes and codes stay right |
 | A file never finishes arriving | Only what depends on it waits; Strand names whose file it is | Someone has to fix OneDrive or ask for "Share again" |
 | A computer is copied, so two have the same device ID | File names still differ; whichever notices first becomes a new device | None known |
 | A backup from before a memo was shared is restored | The memo is recognised as shared. If the private text differs, it is kept as a separate private memo | You may have to tidy up a duplicate |
@@ -293,14 +328,15 @@ computer either; a backup file is the only way to move them.
 A new kind of change, field or rule needs a higher `strand` number. Older versions hold
 such files until they are updated; they never guess.
 
-## Projects in version 1
+## Projects in earlier versions
 
-Strand recognises them by their `project.json` and `.git` folder, or a git repository
-in a shared folder. It leaves them untouched and says: "This project was made with an
+Strand recognises version 2 by the number in its database, backups and share files. It
+recognises version 1 by its `project.json` and `.git` folder, or a git repository
+in a shared folder. It leaves both untouched and says: "This project was made with an
 earlier version of Strand, which stored it differently. Nothing has been changed. To
 keep working on it, use that earlier version."
 
-**How they could be converted.** This isn't built. The current state of an old project is ordinary
+**How version 1 could be converted.** This isn't built, and its sources would need their PDFs. The current state of an old project is ordinary
 files, so Strand can read it without git:
 
 1. Everyone syncs one last time in the old version, and settles any conflicts.

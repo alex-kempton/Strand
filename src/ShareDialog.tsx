@@ -127,9 +127,9 @@ export function ShareDialog(props: {
         {first && (
           <>
             <p className="warning">
-              Sharing can't be undone. Everyone who can open that folder gets your texts, coding,
+              Sharing can't be undone. Everyone who can open that folder gets your PDFs, coding,
               readings and shared memos, with their history. What you share stays in the history,
-              even if you delete it later. Private memos and original files are never shared.
+              even if you delete it later. Private memos are never shared.
             </p>
             <label className="check">
               <input

@@ -160,7 +160,6 @@ export function Welcome(props: {
               : only
                 ? "It holds private memos or work you haven't shared. That will be lost for good unless you have a backup."
                 : "Your work is safe in the shared folder, and you can join the project again."}
-            {" "}Original files you imported here will be deleted.
           </p>
           <div className="actions">
             <button onClick={() => setRemoving(null)}>Keep it</button>

@@ -355,7 +355,7 @@ fn busy() -> Team {
     let mut t = team();
     let c = t.ana.project.add_code("Trust", RED, None).unwrap();
     let m = t.ana.project.add_memo("Ideas", "one\n\ntwo\n\nthree", false).unwrap();
-    let s = t.ana.project.add_source(page("Interview 2", "Another voice."), None).unwrap();
+    let s = t.ana.project.add_source(page("Interview 2", "Another voice."), PDF).unwrap();
     for (i, text) in ["1", "2", "3"].iter().enumerate() {
         t.ana.share();
         copy(&t.ana.folder.clone(), &t.ben.folder);
@@ -601,7 +601,7 @@ fn half_a_file_is_not_used_and_not_forgotten() {
 #[test]
 fn a_source_waits_for_its_text() {
     let mut t = team();
-    let s = t.ana.project.add_source(page("Interview 2", "Another voice."), None).unwrap();
+    let s = t.ana.project.add_source(page("Interview 2", "Another voice."), PDF).unwrap();
     t.ana.share();
     let share = t.ana.latest_share();
     put(&t.ben.folder, &share, &fs::read(t.ana.folder.join(&share)).unwrap());
@@ -618,6 +618,59 @@ fn a_source_waits_for_its_text() {
     t.ben.receive();
     assert_eq!(t.ben.project.source_text(s).unwrap(), "Another voice.\n");
     t.settle();
+}
+
+#[test]
+fn work_does_not_wait_for_a_pdf() {
+    let mut t = team();
+    let s = t.ana.project.add_source(page("Interview 2", "Another voice."), b"%PDF-1.4 second").unwrap();
+    let c = t.ana.project.add_code("Voice", RED, None).unwrap();
+    t.ana.project.add_coding(s, c, 8, 13, "voice").unwrap();
+    t.ana.share();
+    copy(&t.ana.folder.clone(), &t.ben.folder);
+    let end = format!("{}.pdf", Id::of(b"%PDF-1.4 second"));
+    let pdf = t.ben.files().into_iter().find(|f| f.ends_with(&end)).unwrap();
+    put(&t.ben.folder, &pdf, b"%PDF-1.4 sec");
+    t.ben.receive();
+    assert_eq!(t.ben.state().codings.len(), 1);
+    assert_eq!(t.ben.snap().without_pdf, [s]);
+    assert!(messages(&t.ben).contains("The PDF of \u{201c}Interview 2\u{201d} hasn't arrived yet"));
+    // Everyone has the same project, with or without it.
+    assert_eq!(t.ben.snap().fingerprint, t.ana.snap().fingerprint);
+    fs::remove_file(t.ben.folder.join(&pdf)).unwrap();
+    t.deliver();
+    t.ben.receive();
+    assert_eq!(t.ben.project.source_pdf(s).unwrap(), b"%PDF-1.4 second");
+    assert_eq!(messages(&t.ben), "");
+}
+
+#[test]
+fn a_new_folder_gets_the_pdfs_too() {
+    let mut t = team();
+    let new = t.dir.path().join("new");
+    fs::create_dir(&new).unwrap();
+    t.ben.project.connect(new.to_str().unwrap()).unwrap();
+    t.ben.share();
+    let mut again = Project::join(new.to_str().unwrap(), &t.dir.path().join("x")).unwrap();
+    assert_eq!(again.snapshot().unwrap().without_pdf, [t.source]);
+    again.receive().unwrap();
+    assert_eq!(again.source_pdf(t.source).unwrap(), PDF);
+}
+
+#[test]
+fn projects_from_before_are_left_alone() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path().join("p");
+    drop(Project::create(&root, "Old study", "Ana").unwrap());
+    let db = rusqlite::Connection::open(root.join("project.db")).unwrap();
+    db.execute("UPDATE settings SET value = '2' WHERE name = 'format'", []).unwrap();
+    drop(db);
+    let before = list(&root);
+    let error = Project::open(&root).err().unwrap().to_string();
+    assert!(error.contains("earlier version"), "{error}");
+    assert!(Project::glance(&root).is_err());
+    assert_eq!(strand_core::old_project(&root).as_deref(), Some("Old study"));
+    assert_eq!(list(&root), before);
 }
 
 #[test]
@@ -718,7 +771,7 @@ fn a_restored_backup_never_reuses_a_number() {
     t.ana.project.add_code("Before", RED, None).unwrap();
     let private = t.ana.project.add_memo("Secret", "mine", true).unwrap();
     let backup = t.dir.path().join("a.strandbackup");
-    t.ana.project.back_up(&backup, true).unwrap();
+    t.ana.project.back_up(&backup).unwrap();
     t.ana.project.add_code("After", RED, None).unwrap();
     t.settle();
     let files = list(&t.ana.folder);
@@ -726,8 +779,7 @@ fn a_restored_backup_never_reuses_a_number() {
     let root = t.dir.path().join("restored");
     let mut ana = Project::restore(&backup, &root).unwrap();
     assert_eq!(ana.state().memos[0].id, private);
-    let original = fs::read_dir(root.join("originals")).unwrap().next().unwrap().unwrap();
-    assert_eq!(fs::read(original.path()).unwrap(), b"%PDF-1.4 real name");
+    assert_eq!(ana.source_pdf(t.source).unwrap(), PDF);
     ana.connect(t.ana.folder.to_str().unwrap()).unwrap();
     assert_eq!(ana.snapshot().unwrap().unshared, 0);
     ana.add_code("Later", RED, None).unwrap();
@@ -809,7 +861,7 @@ fn people_can_only_remove_their_own_work() {
 #[test]
 fn selections_must_match_the_frozen_text() {
     let mut t = team();
-    let s = t.ana.project.add_source(page("E", "😀 e\u{301}t\u{e9} fine"), None).unwrap();
+    let s = t.ana.project.add_source(page("E", "😀 e\u{301}t\u{e9} fine"), PDF).unwrap();
     let c = t.ana.project.add_code("Trust", RED, None).unwrap();
     for (start, end, quote) in [(0, 7, "I ALWAYS"), (5, 5, ""), (9, 3, ""), (0, 999, "I never")] {
         assert!(t.ana.project.add_coding(t.source, c, start, end, quote).is_err());
@@ -824,7 +876,7 @@ fn selections_must_match_the_frozen_text() {
 fn a_source_can_be_taken_back_until_it_is_shared() {
     let mut t = team();
     let name = "Overlooked Name";
-    let s = t.ana.project.add_source(page("Interview 2", name), Some(b"%PDF original")).unwrap();
+    let s = t.ana.project.add_source(page("Interview 2", name), b"%PDF-1.4 original").unwrap();
     let c = t.ana.project.add_code("Trust", RED, None).unwrap();
     let coding = t.ana.project.add_coding(s, c, 0, 10, "Overlooked").unwrap();
     t.ana.project.remove_coding(coding).unwrap();
@@ -835,7 +887,7 @@ fn a_source_can_be_taken_back_until_it_is_shared() {
     // No trace, in Strand's own storage either.
     let traces: Vec<String> = list(&t.dir.path().join("Ana"))
         .into_iter()
-        .filter(|(_, b)| b.windows(name.len()).any(|w| w == name.as_bytes()) || b == b"%PDF original")
+        .filter(|(_, b)| b.windows(name.len()).any(|w| w == name.as_bytes()) || b == b"%PDF-1.4 original")
         .map(|(n, _)| n)
         .collect();
     assert!(traces.is_empty(), "{traces:?}");
@@ -878,7 +930,7 @@ fn a_project_can_only_be_open_once() {
 fn fifty_thousand_changes() {
     let mut t = team();
     let text = "word ".repeat(12_000);
-    let s = t.ana.project.add_source(page("Long", &text), None).unwrap();
+    let s = t.ana.project.add_source(page("Long", &text), PDF).unwrap();
     let codes: Vec<Id> =
         (0..100).map(|i| t.ana.project.add_code(&format!("C{i}"), RED, None).unwrap()).collect();
     let started = std::time::Instant::now();

@@ -36,7 +36,7 @@ impl Scene {
         format!(r#"{{{parts},"by":"{}","on":"{DEVICE}","at":"{AT}"}}"#, self.ben())
     }
     fn push(&mut self, lines: &[String]) -> String {
-        self.push_as(2, lines)
+        self.push_as(3, lines)
     }
     fn push_as(&mut self, format: u32, lines: &[String]) -> String {
         self.number += 1;
@@ -166,6 +166,43 @@ fn frozen_text_cannot_be_swapped() {
 }
 
 #[test]
+fn a_pdf_cannot_be_swapped() {
+    let mut t = team();
+    let s = t.ana.project.add_source(page("Interview 2", "Another voice."), b"%PDF-1.4 real").unwrap();
+    t.ana.share();
+    copy(&t.ana.folder.clone(), &t.ben.folder);
+    let name = format!("{}.pdf", Id::of(b"%PDF-1.4 real"));
+    let name = t.ben.files().into_iter().find(|f| f.ends_with(&name)).unwrap();
+    put(&t.ben.folder, &name, b"%PDF-1.4 fake");
+    // Also not under the name of someone else.
+    let other = format!("people/{}/{DEVICE}/pdfs/{}.pdf", t.ben.snap().me.unwrap().short(), Id::of(b"%PDF-1.4 real"));
+    put(&t.ben.folder, &other, b"%PDF-1.4 fake");
+    t.ben.receive();
+    assert_eq!(t.ben.snap().without_pdf, [s]);
+    assert!(t.ben.project.source_pdf(s).is_err());
+    fs::remove_file(t.ben.folder.join(&name)).unwrap();
+    copy(&t.ana.folder.clone(), &t.ben.folder);
+    // A file of another project that strayed in here doesn't get in the way.
+    let mut else_ = Project::create(&t.dir.path().join("else"), "Else", "Eve").unwrap();
+    let folder = t.dir.path().join("else's copy");
+    fs::create_dir(&folder).unwrap();
+    else_.connect(folder.to_str().unwrap()).unwrap();
+    else_.share("").unwrap();
+    copy(&folder, &t.ben.folder);
+    t.ben.receive();
+    assert_eq!(t.ben.project.source_pdf(s).unwrap(), b"%PDF-1.4 real");
+}
+
+#[test]
+fn only_pdfs_with_text_can_be_added() {
+    let mut t = team();
+    for (text, pdf) in [("words", &b"PK a Word file"[..]), ("  ", PDF), ("words", b"")] {
+        assert!(t.ana.project.add_source(page("x", text), pdf).is_err());
+    }
+    assert_eq!(t.ana.state().sources.len(), 1);
+}
+
+#[test]
 fn a_text_that_is_not_what_its_source_says_is_refused() {
     for (text, length) in [("abc", 4), ("a\u{7}c", 3)] {
         let mut s = scene();
@@ -173,7 +210,7 @@ fn a_text_that_is_not_what_its_source_says_is_refused() {
         let name = format!("people/{}/{DEVICE}/texts/{sha}.txt", s.ben().short());
         put(&s.t.ana.folder, &name, text.as_bytes());
         let line = s.line(&format!(
-            r#""change":"add-source","title":"x","sha256":"{sha}","length":{length},"pages":[0],"extractor":"x","original_sha256":null"#
+            r#""change":"add-source","title":"x","pdf":"{sha}","sha256":"{sha}","length":{length},"pages":[0],"extractor":"x""#
         ));
         s.assert_refused(line);
     }
@@ -184,7 +221,7 @@ fn files_from_a_newer_version_wait_for_an_update() {
     let mut s = scene();
     let before = s.t.ana.snap().fingerprint;
     let note = s.line(r#""change":"note","text":"x""#);
-    s.push_as(3, std::slice::from_ref(&note));
+    s.push_as(4, std::slice::from_ref(&note));
     let line = s.line(r#""change":"add-video","title":"x""#);
     s.push(&[line, note.clone()]);
     // A field this version doesn't know must not be quietly dropped.
@@ -247,7 +284,7 @@ fn leaks(t: &Team, secret: &str) -> Vec<String> {
 }
 
 #[test]
-fn private_memos_and_originals_are_never_shared() {
+fn private_memos_are_never_shared() {
     let mut t = team();
     let secret = t.ana.project.add_memo("Hush", "Mumble", true).unwrap();
     let link = format!("See [Hush](strand:memo/{secret}).");
@@ -259,7 +296,7 @@ fn private_memos_and_originals_are_never_shared() {
     assert_eq!(t.ana.snap().private, [secret]);
     t.ana.project.share(&link).unwrap();
     t.settle();
-    for word in ["Hush", "Mumble", "real name"] {
+    for word in ["Hush", "Mumble"] {
         assert_eq!(leaks(&t, word), Vec::<String>::new());
     }
     assert_eq!(t.ben.memo(open).text, format!("See [memo](strand:memo/{secret}).\n"));
@@ -322,7 +359,7 @@ fn a_memo_shared_after_a_backup_does_not_become_private_again() {
     let mut t = team();
     let m = t.ana.project.add_memo("Hush", "old", true).unwrap();
     let backup = t.dir.path().join("a.strandbackup");
-    t.ana.project.back_up(&backup, false).unwrap();
+    t.ana.project.back_up(&backup).unwrap();
     t.ana.project.set_private(m, false).unwrap();
     t.ana.write(m, "new");
     t.settle();
@@ -339,19 +376,15 @@ fn a_memo_shared_after_a_backup_does_not_become_private_again() {
 fn backups_stay_out_of_the_shared_folder() {
     let t = team();
     let target = t.ana.folder.join("people/a.strandbackup");
-    assert!(t.ana.project.back_up(&target, false).is_err());
+    assert!(t.ana.project.back_up(&target).is_err());
     assert!(!target.exists());
-    // Without originals unless asked.
-    let target = t.dir.path().join("a.strandbackup");
-    t.ana.project.back_up(&target, false).unwrap();
-    assert!(!fs::read(&target).unwrap().windows(9).any(|w| w == b"real name"));
 }
 
 #[test]
 fn damaged_and_doctored_backups_are_refused() {
     let t = team();
     let good = t.dir.path().join("a.strandbackup");
-    t.ana.project.back_up(&good, false).unwrap();
+    t.ana.project.back_up(&good).unwrap();
     let bytes = fs::read(&good).unwrap();
     let root = t.dir.path().join("again");
     let at = bytes.windows(5).position(|w| w == b"Study").unwrap();
@@ -384,6 +417,19 @@ fn folders_that_hold_something_else_are_refused() {
         fs::create_dir(folder.join("objects")).unwrap();
     }, "earlier version");
     refused(&|| put(&folder, "project.json", b"{}"), "earlier version");
+    let share = |strand: u32| {
+        let id = "0".repeat(64);
+        let mut body = format!(
+            "{{\"strand\":{strand},\"project\":\"{id}\",\"person\":\"{id}\",\"device\":\"{DEVICE}\",\"number\":1,\"previous\":null}}\n"
+        );
+        let sha = Id::of(body.as_bytes());
+        body.push_str(&format!("{{\"changes\":0,\"sha256\":\"{sha}\"}}\n"));
+        (format!("people/{}/{DEVICE}/000001-{}.strand", &id[..16], sha.short()), body)
+    };
+    for (strand, why) in [(2, "earlier version"), (4, "newer version")] {
+        let (name, body) = share(strand);
+        refused(&|| put(&folder, &name, body.as_bytes()), why);
+    }
     refused(&|| put(&folder, "people/0123456789abcdef/0123456789abcdef/000001-0123456789abcdef.strand", b""), "finished arriving");
     let own = t.dir.path().join("Ana");
     assert!(t.ana.project.connect(own.to_str().unwrap()).is_err());
@@ -400,7 +446,7 @@ fn other_users_of_the_computer_cannot_read_projects() {
     let t = team();
     let mode = |p: &str| fs::metadata(t.dir.path().join(p)).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode("Ana"), 0o700);
-    t.ana.project.back_up(&t.dir.path().join("b"), false).unwrap();
+    t.ana.project.back_up(&t.dir.path().join("b")).unwrap();
     assert_eq!(mode("b"), 0o600);
 }
 

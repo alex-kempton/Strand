@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::error::{msg, Result};
 use crate::id::{is_hex, Id};
 
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 // These limits are part of the format: a change that one computer accepts must
 // be accepted by all.
@@ -42,11 +42,13 @@ pub(crate) enum What {
     AddPerson { name: String },
     AddSource {
         title: String,
+        /// SHA-256 of the PDF.
+        pdf: Id,
+        /// SHA-256 of its text, which all positions refer to.
         sha256: Id,
         length: usize,
         pages: Vec<usize>,
         extractor: String,
-        original_sha256: Option<Id>,
     },
     AddCode { name: String, definition: String, colour: String, parent: Option<Id> },
     EditCode { code: Id, set: Set, replaces: Heads },

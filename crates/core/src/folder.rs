@@ -18,6 +18,9 @@ use crate::store::{is_old_project, UsedFile, OLD_PROJECT};
 
 pub(crate) const PEOPLE: &str = "people";
 const TEXTS: &str = "texts";
+const PDFS: &str = "pdfs";
+/// Room for a scanned book, but not for filling a colleague's disk in one go.
+pub(crate) const MAX_PDF: usize = 200 << 20;
 /// Larger shares are divided over several files well before this.
 const MAX_SHARE: usize = 200 << 20;
 
@@ -51,6 +54,8 @@ pub(crate) enum Unreadable {
     Incomplete,
     /// Made by a newer version of Strand.
     Newer,
+    /// Made by an earlier version of Strand.
+    Older,
 }
 
 pub(crate) fn write_share(header: &Header, lines: &[String]) -> Result<(Id, Vec<u8>)> {
@@ -79,6 +84,9 @@ pub(crate) fn read_share(bytes: &[u8]) -> std::result::Result<ShareFile, Unreada
     let mut lines = body[..end - 1].split('\n');
     let first = lines.next().unwrap_or_default();
     let header: Header = serde_json::from_str(first).map_err(|_| Newer)?;
+    if header.strand < FORMAT {
+        return Err(Older);
+    }
     if header.strand != FORMAT || serde_json::to_string(&header).ok().as_deref() != Some(first) {
         return Err(Newer);
     }
@@ -104,6 +112,10 @@ pub(crate) fn share_name(person: Id, device: &str, number: u64, checksum: Id) ->
 
 pub(crate) fn text_name(person: Id, device: &str, sha256: Id) -> String {
     format!("{}/{TEXTS}/{sha256}.txt", device_dir(person, device))
+}
+
+pub(crate) fn pdf_name(person: Id, device: &str, sha256: Id) -> String {
+    format!("{}/{PDFS}/{sha256}.pdf", device_dir(person, device))
 }
 
 /// Write a new file so that it appears under its name only when complete.
@@ -133,10 +145,14 @@ pub(crate) fn place(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 /// What to look for. Looking can take long, because opening a file may first
 /// download it, so it needs nothing of the project itself.
 pub struct Search {
+    pub(crate) project: Id,
     pub(crate) folder: PathBuf,
     pub(crate) used: HashMap<String, UsedFile>,
     pub(crate) texts: HashSet<Id>,
     pub(crate) wanted: HashSet<Id>,
+    /// PDFs that are still missing here, and where to put them.
+    pub(crate) wanted_pdfs: HashSet<Id>,
+    pub(crate) pdf_dir: PathBuf,
 }
 
 #[derive(Default)]
@@ -145,6 +161,8 @@ pub struct Found {
     pub(crate) unreachable: bool,
     pub(crate) files: Vec<(String, u64, ShareFile)>,
     pub(crate) texts: Vec<(Id, String)>,
+    /// How many PDFs were put in place.
+    pub(crate) pdfs: usize,
     /// Names of share files.
     pub(crate) incomplete: Vec<String>,
     pub(crate) newer: Vec<String>,
@@ -156,6 +174,7 @@ pub struct Found {
 enum Place {
     Share { person: String, device: String, number: u64, checksum: String },
     Text(Id),
+    Pdf(Id),
 }
 
 /// Only names that Strand itself would give.
@@ -177,6 +196,11 @@ fn place_of(name: &str) -> Option<Place> {
             short(person)?;
             let id = file.strip_suffix(".txt")?.parse().ok()?;
             is_device(device).then_some(Place::Text(id))
+        }
+        [PEOPLE, person, device, PDFS, file] => {
+            short(person)?;
+            let id = file.strip_suffix(".pdf")?.parse().ok()?;
+            is_device(device).then_some(Place::Pdf(id))
         }
         _ => None,
     }
@@ -234,6 +258,7 @@ impl Search {
             return found;
         };
         let mut texts: HashMap<Id, Vec<String>> = HashMap::new();
+        let mut pdfs: HashMap<Id, Vec<String>> = HashMap::new();
         let mut present = HashSet::new();
         for (name, size) in files {
             // Nextcloud on Linux marks files that are only online with a suffix.
@@ -241,7 +266,8 @@ impl Search {
             match place_of(real) {
                 None => found.unexpected.push(name),
                 Some(Place::Text(id)) if real == name => texts.entry(id).or_default().push(name),
-                Some(Place::Text(_)) => {}
+                Some(Place::Pdf(id)) if real == name => pdfs.entry(id).or_default().push(name),
+                Some(Place::Text(_) | Place::Pdf(_)) => {}
                 Some(Place::Share { person, device, number, checksum }) => {
                     present.insert(real.to_string());
                     if let Some(used) = self.used.get(real) {
@@ -254,9 +280,11 @@ impl Search {
                     match bytes.map_err(|_| Unreadable::Incomplete).and_then(|b| read_share(&b)) {
                         Err(Unreadable::Incomplete) => found.incomplete.push(real.to_string()),
                         Err(Unreadable::Newer) => found.newer.push(name),
+                        Err(Unreadable::Older) => found.unexpected.push(name),
                         Ok(share) => {
                             let h = &share.header;
-                            let fits = h.person.short() == person
+                            let fits = h.project == self.project
+                                && h.person.short() == person
                                 && h.device == device
                                 && h.number == number
                                 && share.checksum.short() == checksum;
@@ -273,7 +301,7 @@ impl Search {
         found.gone = self.used.keys().filter(|n| !present.contains(*n)).cloned().collect();
         found.gone.sort();
 
-        let mut wanted = self.wanted;
+        let mut wanted = self.wanted.clone();
         for (_, change, _) in found.files.iter().flat_map(|(_, _, s)| &s.changes) {
             if let What::AddSource { sha256, .. } = change.what {
                 wanted.insert(sha256);
@@ -291,7 +319,23 @@ impl Search {
                 }
             }
         }
+        // PDFs can be big, so whatever else is new goes first.
+        if found.files.is_empty() && found.texts.is_empty() {
+            for id in &self.wanted_pdfs {
+                found.pdfs += usize::from(pdfs.get(id).into_iter().flatten().any(|n| self.take_pdf(*id, n)));
+            }
+        }
         found
+    }
+
+    /// Copy a PDF that has arrived completely. Its name says what it must contain.
+    fn take_pdf(&self, id: Id, name: &str) -> bool {
+        read(&self.folder.join(name), MAX_PDF).is_ok_and(|bytes| {
+            // The project may have been removed in the meantime.
+            Id::of(&bytes) == id
+                && self.pdf_dir.parent().is_some_and(Path::exists)
+                && place(&self.pdf_dir, &format!("{id}.pdf"), &bytes).is_ok()
+        })
     }
 }
 
@@ -318,6 +362,7 @@ pub(crate) fn inspect(folder: &Path) -> Result<Option<Id>> {
             Some(Err(Unreadable::Newer)) => {
                 return msg("This project was shared with a newer version of Strand. Please update.")
             }
+            Some(Err(Unreadable::Older)) => return msg(OLD_PROJECT),
             _ => unreadable = true,
         }
     }

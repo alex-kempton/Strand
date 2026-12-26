@@ -25,6 +25,8 @@ pub struct Team {
     pub source: Id,
 }
 
+pub const PDF: &[u8] = b"%PDF-1.4 as it looks";
+
 pub fn page(title: &str, text: &str) -> NewSource {
     NewSource { title: title.into(), pages: vec![text.into()], extractor: "test".into() }
 }
@@ -163,7 +165,7 @@ pub fn team() -> Team {
     fs::create_dir(&folder).unwrap();
     let mut project = Project::create(&dir.path().join("Ana"), "Study", "Ana").unwrap();
     let source =
-        project.add_source(page("Interview 1", TEXT), Some(b"%PDF-1.4 real name")).unwrap();
+        project.add_source(page("Interview 1", TEXT), PDF).unwrap();
     project.connect(folder.to_str().unwrap()).unwrap();
     let mut ana = Person { project, folder };
     ana.share();

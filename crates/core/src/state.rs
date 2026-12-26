@@ -42,11 +42,12 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
         match &change.what {
             What::CreateProject { name } => state.name = name.clone(),
             What::AddPerson { name } => state.coders.push(Coder { id, name: name.clone() }),
-            What::AddSource { title, sha256, length, pages, .. } => {
+            What::AddSource { title, pdf, sha256, length, pages, .. } => {
                 texts.insert(id, known.text(*sha256).unwrap_or_default());
                 state.sources.push(Source {
                     id,
                     title: title.clone(),
+                    pdf: *pdf,
                     sha256: *sha256,
                     length: *length,
                     pages: pages.clone(),

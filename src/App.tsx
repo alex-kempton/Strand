@@ -5,7 +5,6 @@ import { BackupDialog } from "./BackupDialog";
 import { CodeTree } from "./CodeTree";
 import { CodeView } from "./CodeView";
 import { Waiting, waiting } from "./Decisions";
-import { TEXT_FILES } from "./files";
 import { Importer } from "./Importer";
 import type { Target } from "./links";
 import type { Insert } from "./MemoEditor";
@@ -77,8 +76,10 @@ export function App() {
       if (looking) return;
       looking = true;
       try {
-        const next = await api.receive();
-        if (next && !stopped) setSnap(next);
+        // PDFs come after everything else, so look again for as long as there is news.
+        for (let next; !stopped && (next = await api.receive()); ) {
+          if (!stopped) setSnap(next);
+        }
       } catch (e) {
         if (!stopped) setError(problem(e));
       }
@@ -200,7 +201,7 @@ export function App() {
           file={view.file}
           run={run}
           onCancel={() => setView(null)}
-          onFrozen={(id, next) => {
+          onAdded={(id, next) => {
             setSnap(next);
             setView({ kind: "source", id });
           }}
@@ -290,8 +291,8 @@ export function App() {
               +
               <input
                 type="file"
-                aria-label="Add a source: a PDF or text file"
-                accept={`.pdf,application/pdf,${TEXT_FILES}`}
+                aria-label="Add a source: a PDF"
+                accept=".pdf,application/pdf"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) go({ kind: "import", file });
@@ -313,7 +314,7 @@ export function App() {
             ))}
           </ul>
           {snap.sources.length === 0 && (
-            <p className="hint">Add a PDF or text file. You check the text, then freeze it.</p>
+            <p className="hint">Add a PDF with text that can be selected. Take out names first.</p>
           )}
         </section>
         <CodeTree

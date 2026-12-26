@@ -19,12 +19,11 @@ use crate::id::{random_name, Id};
 use crate::known::{Known, Verdict};
 use crate::model::*;
 use crate::state::{find_loop, work_out};
-use crate::store::{check_format, create_private_dir, setting, unshared, Store, UsedFile};
+use crate::store::{check_format, setting, unshared, Store, UsedFile, OLD_PROJECT};
 
 /// Lets the interface tell which of two snapshots is the newer one.
 static REVISION: AtomicU64 = AtomicU64::new(1);
 
-const ORIGINALS: &str = "originals";
 /// Share files are kept below this many bytes where possible.
 const FULL_SHARE: usize = 50 << 20;
 
@@ -226,6 +225,7 @@ impl Project {
         let unsent: HashSet<Id> = self.store.never_sent()?.iter().map(|s| s.id).collect();
         let items = self.state.sources.iter().map(|s| s.id).chain(self.state.memos.iter().map(|m| m.id));
         let is_private = |id: &Id| self.known.is_private(*id);
+        let pdfs = self.store.pdf_ids()?;
         let (private, others): (Vec<Id>, Vec<Id>) = items.partition(is_private);
         Ok(Snapshot {
             path: self.root.display().to_string(),
@@ -234,6 +234,7 @@ impl Project {
             state: self.state.clone(),
             private,
             unsent: others.into_iter().filter(|id| unsent.contains(id)).collect(),
+            without_pdf: self.state.sources.iter().filter(|s| !pdfs.contains(&s.pdf)).map(|s| s.id).collect(),
             folder: self.store.get("folder")?,
             unshared: self.store.unshared()?,
             messages: self.messages()?,
@@ -348,40 +349,51 @@ impl Project {
 
     // ---- sources -------------------------------------------------------------------
 
-    /// Freeze cleaned text as a new source.
-    pub fn add_source(&mut self, new: NewSource, original: Option<&[u8]>) -> Result<Id> {
+    /// Add a PDF as a new source, with the text that was read from it.
+    pub fn add_source(&mut self, new: NewSource, pdf: &[u8]) -> Result<Id> {
         self.require_me()?;
         let title = required(&new.title, "a title")?;
         let (text, pages) = join_pages(&new.pages);
         if text.trim().is_empty() {
-            return msg("There is no text to freeze.");
+            return msg("This PDF has no text that can be selected.");
+        }
+        // PDFs may have a few stray bytes before their header.
+        if !pdf[..pdf.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
+            return msg("That file isn't a PDF.");
+        }
+        if pdf.len() > folder::MAX_PDF {
+            return msg(format!("This PDF is larger than {} MB, which is too large to share.", folder::MAX_PDF >> 20));
         }
         let sha256 = Id::of(text.as_bytes());
+        let pdf_id = Id::of(pdf);
         let what = What::AddSource {
             title,
+            pdf: pdf_id,
             sha256,
             length: text.chars().count(),
             pages,
             extractor: required(&new.extractor, "how the text was made")?,
-            original_sha256: original.map(Id::of),
         };
         self.store.add_text(sha256, &text)?;
         self.known.add_text(sha256, &text);
-        let id = self.act(what)?;
-        if let Some(bytes) = original {
-            // Stays on this computer: it may hold details removed from the text.
-            let dir = self.root.join(ORIGINALS);
-            create_private_dir(&dir)?;
-            let extension = if bytes.starts_with(b"%PDF-") { "pdf" } else { "txt" };
-            fs::write(dir.join(format!("{id}.{extension}")), bytes)?;
+        self.store.add_pdf(pdf_id, pdf)?;
+        let added = self.act(what);
+        if added.is_err() && !self.known.pdfs().contains(&pdf_id) {
+            self.store.remove_pdf(pdf_id)?;
         }
-        Ok(id)
+        added
+    }
+
+    /// The PDF, after checking that it still matches its SHA-256.
+    pub fn source_pdf(&self, id: Id) -> Result<Vec<u8>> {
+        let pdf = self.store.pdf(self.source(id)?.pdf)?;
+        pdf.ok_or_else(|| Error::Message("This PDF hasn't arrived on this computer yet.".into()))
     }
 
     /// Take back a source with all coding and readings of it. Only possible
     /// while nobody else can have it.
     pub fn remove_source(&mut self, id: Id) -> Result<()> {
-        let sha256 = self.source(id)?.sha256;
+        let Source { sha256, pdf, .. } = *self.source(id)?;
         if self.store.was_sent(id)? {
             return msg("This source has been shared, so it can't be taken back.");
         }
@@ -402,8 +414,8 @@ impl Project {
             }
             Ok(())
         })?;
-        for extension in ["pdf", "txt"] {
-            let _ = fs::remove_file(self.root.join(ORIGINALS).join(format!("{id}.{extension}")));
+        if !self.state.sources.iter().any(|s| s.id != id && s.pdf == pdf) {
+            self.store.remove_pdf(pdf)?;
         }
         self.store.renew_copies()?;
         self.reload()
@@ -755,7 +767,7 @@ impl Project {
         let text = self.known.text(self.source(source)?.sha256).unwrap_or_default();
         let selected = text.get(start..end).unwrap_or_default();
         if quote.trim().is_empty() || !selected.iter().copied().eq(quote.chars()) {
-            return msg("The selection doesn't match the frozen text. Please select it again.");
+            return msg("The selection doesn't match the source's text. Please select it again.");
         }
         Ok(())
     }
@@ -801,7 +813,10 @@ impl Project {
             store.set("device", &random_name())?;
             store.set("next", "1")?;
             let mut project = Self::load(store)?;
-            project.receive()?;
+            // The PDFs can follow while the user is already looking around.
+            if let Some(search) = project.search()? {
+                project.take_in(search.run())?;
+            }
             if project.known.get(id).is_none() {
                 return msg("The project hasn't finished arriving on this computer. Try again in a while.");
             }
@@ -818,19 +833,27 @@ impl Project {
     pub fn search(&self) -> Result<Option<Search>> {
         let Some(folder) = self.store.get("folder")? else { return Ok(None) };
         Ok(Some(Search {
+            project: self.id()?,
             folder: folder.into(),
             used: self.store.used_files()?.into_iter().map(|f| (f.name.clone(), f)).collect(),
             texts: self.store.text_ids()?.into_iter().collect(),
             wanted: self.known.wanted_texts(),
+            wanted_pdfs: self.known.pdfs().difference(&self.store.pdf_ids()?).copied().collect(),
+            pdf_dir: self.store.pdf_dir(),
         }))
     }
 
     /// Look at the shared folder now. Returns whether anything changed.
     pub fn receive(&mut self) -> Result<bool> {
-        match self.search()? {
-            Some(search) => self.take_in(search.run()),
-            None => Ok(false),
+        let mut changed = false;
+        // PDFs are only fetched once there is nothing else.
+        while let Some(search) = self.search()? {
+            if !self.take_in(search.run())? {
+                break;
+            }
+            changed = true;
         }
+        Ok(changed)
     }
 
     /// Use what a search found. Returns whether anything changed.
@@ -839,19 +862,15 @@ impl Project {
         if self.store.get("folder")?.map(PathBuf::from) != Some(found.folder) {
             return Ok(false);
         }
-        let project = self.id()?;
-        let mut unexpected = found.unexpected;
-        let (files, foreign): (Vec<_>, Vec<_>) =
-            found.files.into_iter().partition(|(_, _, f)| f.header.project == project);
-        unexpected.extend(foreign.into_iter().map(|(name, ..)| name));
+        let files = found.files;
         let seen = Seen {
             unreachable: found.unreachable,
             incomplete: found.incomplete,
             newer: found.newer,
             gone: found.gone,
-            unexpected,
+            unexpected: found.unexpected,
         };
-        let changed = !files.is_empty() || !found.texts.is_empty() || seen != self.seen;
+        let changed = !files.is_empty() || !found.texts.is_empty() || found.pdfs > 0 || seen != self.seen;
         self.seen = seen;
         if files.is_empty() && found.texts.is_empty() {
             return Ok(changed);
@@ -1038,12 +1057,17 @@ impl Project {
             };
             let h = &file.header;
             for (_, change, _) in &file.changes {
-                let What::AddSource { sha256, .. } = &change.what else { continue };
+                let What::AddSource { sha256, pdf, .. } = &change.what else { continue };
                 let Some(text) = self.store.text(*sha256)? else {
                     return msg("A text is missing on this computer, so it can't be shared.");
                 };
                 let name = folder::text_name(h.person, &h.device, *sha256);
                 folder::place(folder, &name, text.as_bytes())?;
+                // A colleague's may still be on its way here. Then it is up to them.
+                if let Some(bytes) = self.store.pdf(*pdf)? {
+                    let name = folder::pdf_name(h.person, &h.device, *pdf);
+                    folder::place(folder, &name, &bytes)?;
+                }
             }
             folder::place(folder, &name, &body)?;
             self.store.at_once(|| {
@@ -1128,6 +1152,10 @@ impl Project {
         if held > 0 {
             out.push(format!("{held} received change(s) will be used as soon as what they build on has arrived."));
         }
+        let pdfs = self.store.pdf_ids()?;
+        for source in self.state.sources.iter().filter(|s| !pdfs.contains(&s.pdf)) {
+            out.push(format!("The PDF of \u{201c}{}\u{201d} hasn't arrived yet. Strand keeps trying.", source.title));
+        }
         for (who, files, _) in count(self.seen.newer.iter().map(owner).collect()) {
             out.push(format!("{files} from {who} can only be read by a newer version of Strand. Please update."));
         }
@@ -1155,7 +1183,7 @@ impl Project {
     // ---- backups -------------------------------------------------------------------------------------
 
     /// Everything in one file, including private memos and unshared changes.
-    pub fn back_up(&self, target: &Path, with_originals: bool) -> Result<()> {
+    pub fn back_up(&self, target: &Path) -> Result<()> {
         let Some(dir) = target.parent().and_then(|d| d.canonicalize().ok()) else {
             return msg("That folder doesn't exist.");
         };
@@ -1170,13 +1198,11 @@ impl Project {
         let written = (|| {
             self.store.copy_to(&tmp)?;
             let db = Connection::open(&tmp)?;
-            db.execute_batch("CREATE TABLE originals (name TEXT PRIMARY KEY, body BLOB NOT NULL) STRICT;")?;
-            if with_originals {
-                for entry in fs::read_dir(self.root.join(ORIGINALS)).into_iter().flatten() {
-                    let entry = entry?;
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let sql = "INSERT INTO originals VALUES (?1, ?2)";
-                    db.execute(sql, params![name, fs::read(entry.path())?])?;
+            db.execute_batch("CREATE TABLE pdfs (sha256 TEXT PRIMARY KEY, body BLOB NOT NULL) STRICT;")?;
+            let kept = self.store.pdf_ids()?;
+            for id in self.known.pdfs().intersection(&kept) {
+                if let Some(body) = self.store.pdf(*id)? {
+                    db.execute("INSERT INTO pdfs VALUES (?1, ?2)", params![id.to_string(), body])?;
                 }
             }
             drop(db);
@@ -1206,7 +1232,7 @@ impl Project {
         let from = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(unreadable)?;
         from.execute_batch("PRAGMA trusted_schema = OFF;").map_err(unreadable)?;
         check_format(&from).map_err(|e| match e {
-            Error::Message(m) if m.contains("newer") => Error::Message(m),
+            Error::Message(m) if m.contains("newer") || m == OLD_PROJECT => Error::Message(m),
             _ => Error::Message("That file isn't a Strand backup, or it is damaged.".into()),
         })?;
         let restored = (|| {
@@ -1240,18 +1266,16 @@ impl Project {
                 Ok(())
             })?;
             let project = Self::load(store)?;
-            let dir = root.join(ORIGINALS);
-            create_private_dir(&dir)?;
-            let mut rows = from.prepare("SELECT name, body FROM originals")?;
+            let wanted = project.known.pdfs();
+            let mut rows = from.prepare("SELECT sha256, body FROM pdfs")?;
             let mut rows = rows.query([])?;
             while let Some(r) = rows.next()? {
-                let (name, body): (String, Vec<u8>) = (r.get(0)?, r.get(1)?);
-                let known = name.split_once('.').is_some_and(|(id, extension)| {
-                    id.parse::<Id>().is_ok() && ["pdf", "txt"].contains(&extension)
-                });
-                if known {
-                    fs::write(dir.join(name), body)?;
-                }
+                let (id, body): (String, Vec<u8>) = (r.get(0)?, r.get(1)?);
+                let id = id.parse::<Id>().ok().filter(|id| wanted.contains(id) && Id::of(&body) == *id);
+                let Some(id) = id else {
+                    return msg("That file isn't a Strand backup, or it is damaged.");
+                };
+                project.store.add_pdf(id, &body)?;
             }
             Ok(project)
         })();

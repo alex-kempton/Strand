@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { alignPage, isFound, passageOf, runsOn, type Aligned } from "./align";
 import type { Run } from "./App";
 import { api, problem, type Coding, type Memo, type Reading, type Snapshot, type Source } from "./api";
 import { flatten, nextColour } from "./CodeTree";
@@ -6,7 +7,8 @@ import { shownVersion } from "./Decisions";
 import { addBlock, mentionedIn, quoteBlock, quotedPassages, type Quoted } from "./links";
 import { MentionedIn } from "./MentionedIn";
 import { Readings, type Passage } from "./Readings";
-import { segments, toCodePoints, toUtf16 } from "./offsets";
+import { toCodePoints, toUtf16 } from "./offsets";
+import { dress, PdfPages, selectedOn, usePdf, type Layer } from "./PdfPages";
 import { Dialog } from "./ui";
 
 /** A selection in UTF-16 units, and where to show the code picker. */
@@ -33,24 +35,29 @@ function shortest(marks: Mark[]): { start: number; end: number } | null {
   return first ? { start: first.start, end: first.end } : null;
 }
 
-/** What is selected inside `body`, without surrounding spaces. */
-function selected(body: HTMLElement | null, text: string): Picked | null {
+/** A page that is being shown, lined up with the source's text. */
+interface Sheet extends Aligned {
+  layer: Layer;
+}
+
+/** What is selected on the pages. `null` if nothing is, `"unknown"` if it isn't in the text. */
+function selected(body: HTMLElement | null, text: string, sheets: Map<number, Sheet>): Picked | "unknown" | null {
   const selection = window.getSelection();
   if (!body || !selection || selection.isCollapsed || selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
-  if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return null;
-  const before = document.createRange();
-  before.setStart(body, 0);
-  before.setEnd(range.startContainer, range.startOffset);
-  let start = before.toString().length;
-  let end = start + range.toString().length;
-  while (start < end && /\s/.test(text[start]!)) start++;
-  while (end > start && /\s/.test(text[end - 1]!)) end--;
-  if (start === end) return null;
+  if (!body.contains(range.commonAncestorContainer)) return null;
+  const parts = [...sheets.values()]
+    .sort((a, b) => a.layer.page - b.layer.page)
+    .flatMap((page) => {
+      const part = selectedOn(page.layer, range);
+      return part ? [{ page, ...part }] : [];
+    });
+  if (!parts.some(({ page, from, to }) => page.shown.slice(from, to).trim())) return null;
+  const passage = passageOf(text, parts);
+  if (!passage) return "unknown";
   const box = range.getBoundingClientRect();
   return {
-    start,
-    end,
+    ...passage,
     x: Math.max(8, Math.min(box.left, window.innerWidth - 300)),
     y: Math.max(8, Math.min(box.bottom + 6, window.innerHeight - 320)),
   };
@@ -80,6 +87,8 @@ export function Reader(props: {
   const [quotedIn, setQuotedIn] = useState<Memo | null>(null);
   // Selected by touch, waiting for the "Code this" button.
   const [touched, setTouched] = useState<Picked | null>(null);
+  // Selected something that isn't in the text, such as a header.
+  const [unknown, setUnknown] = useState(false);
   const pointer = useRef("mouse");
   const body = useRef<HTMLDivElement>(null);
 
@@ -92,6 +101,9 @@ export function Reader(props: {
       (e) => setDamaged(problem(e)),
     );
   }, [source.id]);
+
+  const arrived = !snap.without_pdf.includes(source.id);
+  const { pdf, error } = usePdf(async () => (arrived ? api.sourcePdf(source.id) : null), [source.id, arrived]);
 
   const colours = useMemo(() => new Map(snap.codes.map((c) => [c.id, c.colour])), [snap.codes]);
 
@@ -110,25 +122,106 @@ export function Reader(props: {
     [codings, readings, snap.memos, source],
   );
 
-  const { pieces, pageAt, startAt, focused } = useMemo(() => {
-    const none = new Map<number, number>();
-    if (text === null) return { pieces: [], pageAt: none, startAt: none, focused: null };
+  const { spans, starts, focused } = useMemo(() => {
+    if (text === null) return { spans: [], starts: [], focused: null };
     const at = toUtf16(text, [...source.pages, ...[...marks, ...(focus ? [focus] : [])].flatMap((c) => [c.start, c.end])]);
-    const spans = marks.map((c) => ({ start: at.get(c.start)!, end: at.get(c.end)!, item: c }));
-    const startAt = new Map(marks.map((c) => [at.get(c.start)!, c.start]));
-    // Page starts and the current selection are cuts too, without a coding.
-    const pageAt = new Map(source.pages.map((p, i) => [at.get(p)!, i + 1]));
-    const breaks = [...pageAt.keys()].map((p) => ({ start: p, end: p, item: null }));
-    const focused = focus && { start: at.get(focus.start)!, end: at.get(focus.end)!, item: null };
-    const selection = picked ? [{ start: picked.start, end: picked.end, item: null }] : [];
-    if (focused) selection.push(focused);
+    const span = <T,>(p: { start: number; end: number }, item: T) => ({ start: at.get(p.start)!, end: at.get(p.end)!, item });
+    const spans = marks.map((m) => span<Mark | "focus" | "pending">(m, m));
+    if (focus) spans.push(span(focus, "focus"));
+    if (picked) spans.push({ start: picked.start, end: picked.end, item: "pending" });
     return {
-      pieces: segments<Mark | null>(text.length, [...spans, ...breaks, ...selection]),
-      pageAt,
-      startAt,
-      focused,
+      spans,
+      starts: [...source.pages.map((p) => at.get(p)!), text.length],
+      focused: focus && span(focus, null),
     };
   }, [text, marks, source.pages, picked, focus]);
+
+  const sheets = useRef(new Map<number, Sheet>());
+  /** A passage to bring into view once its page is there. */
+  const goal = useRef<{ start: number; block: ScrollLogicalPosition } | null>(null);
+  // They never change, but every snapshot brings a new copy. Without this, each
+  // save would jump back to the passage that was asked for last.
+  const pages = useRef(source.pages);
+  const reach = useCallback(() => {
+    if (!goal.current || !body.current) return;
+    const { start, block } = goal.current;
+    const page = Math.max(0, pages.current.findLastIndex((p) => p <= start));
+    const mark = body.current.querySelector(`[data-at="${start}"], [data-focus="${start}"]`);
+    if (mark) mark.scrollIntoView({ block, inline: "nearest" });
+    else {
+      body.current.querySelector(`[data-page="${page + 1}"]`)?.scrollIntoView({ block: "start" });
+      if (!sheets.current.has(page)) return;
+    }
+    goal.current = null;
+  }, []);
+
+  const pressed = useRef(shown);
+  pressed.current = shown;
+  const press = useCallback(() => {
+    for (const mark of body.current?.querySelectorAll<HTMLElement>("mark[data-ids]") ?? []) {
+      const ids = mark.dataset.ids!.split(" ");
+      mark.setAttribute("aria-pressed", String(ids.some((id) => pressed.current.includes(id))));
+    }
+  }, []);
+  useEffect(press, [press, shown]);
+
+  const paint = useCallback(
+    (layer: Layer) => {
+      if (text === null) return;
+      const [start, end] = [starts[layer.page] ?? text.length, starts[layer.page + 1] ?? text.length];
+      let sheet = sheets.current.get(layer.page);
+      if (sheet?.layer !== layer) {
+        sheet = { layer, ...alignPage(text, start, end, layer.shown) };
+        sheets.current.set(layer.page, sheet);
+        layer.box.classList.toggle("unmatched", !isFound(sheet, text, start, end));
+      }
+      const describe = (items: (Mark | "focus" | "pending")[]) => {
+        const here = items.filter((m) => typeof m !== "string");
+        const coded = here.flatMap((m) => (m.kind === "coding" ? [m.coding] : []));
+        const has = (kind: Mark["kind"]) => here.some((m) => m.kind === kind);
+        return {
+          here,
+          lines: [...new Set(coded.map((c) => colours.get(c.code) ?? "#888888"))],
+          names: [
+            items.includes("pending") && "pending",
+            has("quoted") && "quoted",
+            has("reading") && "read",
+            items.includes("focus") && "focus",
+          ].filter((n) => n !== false),
+        };
+      };
+      dress(
+        layer,
+        runsOn(sheet, text.length, spans),
+        ({ at, items }) => {
+          const { here, lines, names } = describe(items);
+          return [at, ...lines, ...names, ...here.map((m) => m.id)].join(" ");
+        },
+        ({ at, items }, first) => {
+          const { here, lines, names } = describe(items);
+          const mark = document.createElement("mark");
+          mark.className = names.join(" ");
+          if (lines.length) {
+            mark.style.background = `color-mix(in srgb, ${lines[0]} 24%, transparent)`;
+            mark.style.boxShadow = lines.map((c, i) => `inset 0 -${(i + 1) * 2}px ${c}`).join(", ");
+          }
+          if (first && focused?.start === at && focus) mark.dataset.focus = String(focus.start);
+          if (here.length) {
+            const begins = first && here.find((m) => toCodePoints(text, at) === m.start);
+            if (begins) mark.dataset.at = String(begins.start);
+            mark.dataset.ids = here.map((m) => m.id).join(" ");
+            mark.setAttribute("role", "button");
+            // One stop for the keyboard, however many lines it covers.
+            if (first) mark.tabIndex = 0;
+          }
+          return mark;
+        },
+      );
+      press();
+      reach();
+    },
+    [text, spans, starts, colours, focus, focused, press, reach],
+  );
 
   const ready = text !== null;
   const marksNow = useRef(marks);
@@ -136,24 +229,34 @@ export function Reader(props: {
     marksNow.current = marks;
   });
   useEffect(() => {
-    if (!ready || props.at === undefined) return;
-    body.current?.querySelector(`[data-at="${props.at}"]`)?.scrollIntoView({ block: "center" });
+    if (!ready || !pdf || props.at === undefined) return;
+    goal.current = { start: props.at, block: "center" };
     // Point out the passage that was asked for.
     const here = marksNow.current.filter((m) => m.start === props.at);
     setShown(here.map((m) => m.id));
     setFocus(shortest(here));
-  }, [ready, props.at, props.visit]);
+    // The pages may still have to be laid out.
+    const timers = [0, 100, 300, 1000].map((ms) => setTimeout(reach, ms));
+    return () => timers.forEach(clearTimeout);
+  }, [ready, pdf, props.at, props.visit, reach]);
 
-  // Opening the details can take room from the text: keep the passage in view.
+  // Opening the details can take room from the page: keep the passage in view.
   useEffect(() => {
-    if (focus) body.current?.querySelector(".focus")?.scrollIntoView({ block: "nearest" });
+    if (!focus || goal.current) return;
+    const timer = setTimeout(
+      () => body.current?.querySelector("[data-focus]")?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+    );
+    return () => clearTimeout(timer);
   }, [focus]);
 
   // Touch selections are adjusted with handles, which only this event reports.
   useEffect(() => {
     if (text === null) return;
     const changed = () => {
-      if (pointer.current !== "mouse") setTouched(selected(body.current, text));
+      if (pointer.current === "mouse") return;
+      const now = selected(body.current, text, sheets.current);
+      setTouched(now === "unknown" ? null : now);
+      setUnknown(now === "unknown");
     };
     document.addEventListener("selectionchange", changed);
     return () => document.removeEventListener("selectionchange", changed);
@@ -162,8 +265,9 @@ export function Reader(props: {
   if (damaged) return <p className="empty">{damaged}</p>;
   if (text === null) return null;
 
-  const pick = (selection: Picked | null) => {
-    if (!selection) return;
+  const pick = (selection: Picked | "unknown" | null) => {
+    setUnknown(selection === "unknown");
+    if (!selection || selection === "unknown") return;
     setTouched(null);
     setQuotedIn(null);
     setPicked(selection);
@@ -234,6 +338,14 @@ export function Reader(props: {
     setQuotedIn(next.memos.find((m) => m.id === id) ?? null);
   };
 
+  /** Show what is marked where someone clicked. */
+  const show = (target: EventTarget) => {
+    const ids = (target as Element).closest<HTMLElement>("mark[data-ids]")?.dataset.ids?.split(" ");
+    if (!ids) return;
+    setShown(ids);
+    setFocus(shortest(marks.filter((m) => ids.includes(m.id))));
+  };
+
   const chosen = marks.filter((m) => shown.includes(m.id));
   const details = chosen.flatMap((m) => (m.kind === "coding" ? [m.coding] : []));
   const quotes = chosen.flatMap((m) => (m.kind === "quoted" ? [m.quoted] : []));
@@ -245,7 +357,7 @@ export function Reader(props: {
 
   return (
     <div className="reader">
-      <article>
+      <article className="paper">
         <h1>{source.title}</h1>
         <MentionedIn memos={mentionedIn(snap.memos, "source", source.id)} onOpen={props.onOpenMemo} />
         {snap.unsent.includes(source.id) && (
@@ -253,69 +365,23 @@ export function Reader(props: {
             Not shared yet. <button onClick={() => setRemoving(true)}>Remove source…</button>
           </p>
         )}
+        {error && <p className="error" role="alert">{error}</p>}
+        {!arrived && (
+          <p className="warning">
+            The PDF hasn't arrived from the shared folder yet. It appears here as soon as it does.
+          </p>
+        )}
         <div
           className="text"
           ref={body}
           onPointerDown={(e) => (pointer.current = e.pointerType)}
           onMouseUp={() => {
-            if (pointer.current === "mouse") pick(selected(body.current, text));
+            if (pointer.current === "mouse") pick(selected(body.current, text, sheets.current));
           }}
+          onClick={(e) => show(e.target)}
+          onKeyDown={(e) => e.key === "Enter" && show(e.target)}
         >
-          {pieces.map((piece) => {
-            const here = piece.items.filter((c) => c !== null);
-            const pending = picked && piece.start >= picked.start && piece.end <= picked.end;
-            const inFocus = focused && piece.start >= focused.start && piece.end <= focused.end;
-            const page = pageAt.get(piece.start);
-            const content = text.slice(piece.start, piece.end);
-            const common = {
-              "data-page": page && page > 1 ? page : undefined,
-              className: pending ? "pending" : inFocus ? "focus" : undefined,
-            };
-            if (here.length === 0) {
-              return (
-                <span key={piece.start} {...common}>
-                  {content}
-                </span>
-              );
-            }
-            const coded = here.flatMap((m) => (m.kind === "coding" ? [m.coding] : []));
-            const lines = [...new Set(coded.map((c) => colours.get(c.code) ?? "#888888"))];
-            const show = () => {
-              setShown(here.map((m) => m.id));
-              setFocus(shortest(here));
-            };
-            const has = (kind: Mark["kind"]) => here.some((m) => m.kind === kind);
-            return (
-              <mark
-                key={piece.start}
-                {...common}
-                className={
-                  [
-                    pending && "pending",
-                    has("quoted") && "quoted",
-                    has("reading") && "read",
-                    inFocus && "focus",
-                  ]
-                    .filter(Boolean)
-                    .join(" ") || undefined
-                }
-                data-at={startAt.get(piece.start)}
-                tabIndex={0}
-                aria-pressed={here.some((m) => shown.includes(m.id))}
-                role="button"
-                style={{
-                  background: lines.length ? `color-mix(in srgb, ${lines[0]} 18%, transparent)` : "none",
-                  boxShadow: lines
-                    .map((c, i) => `inset 0 -${(i + 1) * 2}px ${c}`)
-                    .join(", "),
-                }}
-                onClick={show}
-                onKeyDown={(e) => e.key === "Enter" && show()}
-              >
-                {content}
-              </mark>
-            );
-          })}
+          {pdf && <PdfPages pdf={pdf} paint={paint} />}
         </div>
       </article>
       <aside aria-label="About this passage" className={passage ? "has-details" : undefined}>
@@ -382,7 +448,7 @@ export function Reader(props: {
       {removing && (
         <Dialog title={`Remove “${source.title}”?`} onClose={() => setRemoving(false)}>
           <p>
-            Its text, coding, readings and original file are deleted from this computer for good.
+            The PDF, and all coding and readings of it, are deleted from this computer for good.
             Memos that quote it keep the words they quoted, so check those too.
           </p>
           <div className="actions">
@@ -405,6 +471,12 @@ export function Reader(props: {
           <span>Quoted in “{quotedIn.title}”</span>
           <button onClick={() => props.onOpenMemo(quotedIn.id)}>Open memo</button>
           <button onClick={() => setQuotedIn(null)}>Dismiss</button>
+        </div>
+      )}
+      {unknown && !picked && (
+        <div className="toast" role="status">
+          <span>That can't be coded. Strand took it for a header, footer or page number.</span>
+          <button onClick={() => setUnknown(false)}>Dismiss</button>
         </div>
       )}
       {touched && !picked && (

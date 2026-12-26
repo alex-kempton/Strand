@@ -1,5 +1,6 @@
 //! The project's own storage on this computer.
 
+use std::collections::HashSet;
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
@@ -7,10 +8,12 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::change::{time_text, FORMAT};
 use crate::error::{msg, Error, Result};
+use crate::folder::place;
 use crate::id::{random_name, Id};
 
 const DATABASE: &str = "project.db";
 const COPIES: &str = "copies";
+const PDFS: &str = "pdfs";
 const KEEP_COPIES: usize = 5;
 
 /// `changes` is what may leave this computer; `private` never does. `old` marks
@@ -253,7 +256,7 @@ impl Store {
             self.db.query_row(sql, [sha256.to_string()], |r| r.get(0)).optional()?;
         match body {
             Some(body) if Id::of(body.as_bytes()) != sha256 => {
-                msg("A frozen text was damaged on this computer. Restore a backup, or join the shared project again.")
+                msg("The text of a source was damaged on this computer. Restore a backup, or join the shared project again.")
             }
             body => Ok(body),
         }
@@ -263,6 +266,43 @@ impl Store {
         let mut query = self.db.prepare("SELECT sha256 FROM texts")?;
         let rows = query.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.iter().filter_map(|s| s.parse().ok()).collect())
+    }
+
+    // ---- PDFs -----------------------------------------------------------------
+    // Beside the database, so that the daily copies stay small.
+
+    pub fn pdf_dir(&self) -> PathBuf {
+        self.root.join(PDFS)
+    }
+
+    pub fn add_pdf(&self, sha256: Id, bytes: &[u8]) -> Result<()> {
+        place(&self.root, &format!("{PDFS}/{sha256}.pdf"), bytes)
+    }
+
+    /// Only if it still matches its SHA-256.
+    pub fn pdf(&self, sha256: Id) -> Result<Option<Vec<u8>>> {
+        match fs::read(self.pdf_dir().join(format!("{sha256}.pdf"))) {
+            Ok(bytes) if Id::of(&bytes) == sha256 => Ok(Some(bytes)),
+            Ok(_) => msg("A PDF was damaged on this computer. Restore a backup, or join the shared project again."),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn remove_pdf(&self, sha256: Id) -> Result<()> {
+        match fs::remove_file(self.pdf_dir().join(format!("{sha256}.pdf"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn pdf_ids(&self) -> Result<HashSet<Id>> {
+        let dir = match fs::read_dir(self.pdf_dir()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+            dir => dir?,
+        };
+        let id = |e: fs::DirEntry| e.file_name().to_str()?.strip_suffix(".pdf")?.parse().ok();
+        Ok(dir.flatten().filter_map(id).collect())
     }
 
     // ---- share files -----------------------------------------------------------
@@ -337,8 +377,26 @@ pub(crate) fn check_format(db: &Connection) -> Result<()> {
         Some(newer) if newer > FORMAT => {
             msg("This project was made with a newer version of Strand. Please update.")
         }
+        Some(2) => msg(OLD_PROJECT),
         _ => msg("That isn't a Strand project."),
     }
+}
+
+/// The name of a project that only an earlier version of Strand can open.
+pub fn old_project(root: &Path) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        name: String,
+    }
+    let named = |json: &[u8]| serde_json::from_slice::<Named>(json).ok().map(|n| n.name);
+    if let Ok(json) = fs::read(root.join("project.json")) {
+        return named(&json);
+    }
+    let db = Connection::open_with_flags(root.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let id = setting(&db, "project").ok()??;
+    let sql = "SELECT line FROM changes WHERE id = ?1";
+    let line: String = db.query_row(sql, [id], |r| r.get(0)).ok()?;
+    (setting(&db, "format").ok()?? == "2").then(|| named(line.as_bytes()))?
 }
 
 pub(crate) const OLD_PROJECT: &str = "This project was made with an earlier version of Strand, \

@@ -7,6 +7,7 @@ export interface Coder {
 export interface Source {
   id: string;
   title: string;
+  pdf: string;
   sha256: string;
   length: number;
   pages: number[];
@@ -100,6 +101,8 @@ export interface Snapshot {
   private: string[];
   /** Sources and memos that were never shared, so they can still be taken back. */
   unsent: string[];
+  /** Sources whose PDF isn't on this computer yet. */
+  without_pdf: string[];
   folder: string | null;
   unshared: number;
   messages: string[];
@@ -140,14 +143,16 @@ export const api = {
   joinProject: (folder: string) => invoke<Snapshot>("join_project", { folder }),
   restoreBackup: (path: string) => invoke<Snapshot>("restore_backup", { path }),
   /** Without a path, Strand chooses the place. Returns the file's name. */
-  backUp: (path: string | null, originals: boolean) => invoke<string>("back_up", { path, originals }),
+  backUp: (path: string | null) => invoke<string>("back_up", { path }),
   closeProject: () => invoke<void>("close_project"),
   joinAsNew: (name: string) => invoke<Snapshot>("join_as_new", { name }),
   joinAsExisting: (id: string) => invoke<Snapshot>("join_as_existing", { id }),
   sourceText: (id: string) => invoke<string>("source_text", { id }),
-  holdOriginal: (bytes: Uint8Array) => invoke<void>("hold_original", bytes),
-  freezeSource: (source: { title: string; pages: string[]; extractor: string }) =>
-    invoke<[string, Snapshot]>("freeze_source", { source }),
+  sourcePdf: async (id: string) => new Uint8Array(await invoke<ArrayBuffer>("source_pdf", { id })),
+  /** The file that `addSource` will add. */
+  holdPdf: (bytes: Uint8Array) => invoke<void>("hold_pdf", bytes),
+  addSource: (source: { title: string; pages: string[]; extractor: string }) =>
+    invoke<[string, Snapshot]>("add_source", { source }),
   removeSource: (id: string) => invoke<Snapshot>("remove_source", { id }),
   addCode: (name: string, colour: string, parent: string | null) =>
     invoke<[string, Snapshot]>("add_code", { name, colour, parent }),

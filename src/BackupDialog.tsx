@@ -4,7 +4,6 @@ import { Dialog, PathField } from "./ui";
 
 export function BackupDialog(props: { snap: Snapshot; choosePlace: boolean; onClose: () => void }) {
   const [path, setPath] = useState("");
-  const [originals, setOriginals] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -32,7 +31,7 @@ export function BackupDialog(props: { snap: Snapshot; choosePlace: boolean; onCl
           setBusy(true);
           setError(null);
           try {
-            setDone(await api.backUp(props.choosePlace ? path : null, originals));
+            setDone(await api.backUp(props.choosePlace ? path : null));
           } catch (e) {
             setError(problem(e));
           }
@@ -40,7 +39,7 @@ export function BackupDialog(props: { snap: Snapshot; choosePlace: boolean; onCl
         }}
       >
         <p>
-          One file with everything, including your private memos and work you haven't shared. Anyone who
+          One file with everything, including the PDFs, your private memos and work you haven't shared. Anyone who
           has the file can read all of it, so store it where your data agreements allow.
         </p>
         {props.choosePlace && (
@@ -52,10 +51,6 @@ export function BackupDialog(props: { snap: Snapshot; choosePlace: boolean; onCl
             onChange={setPath}
           />
         )}
-        <label className="check">
-          <input type="checkbox" checked={originals} onChange={(e) => setOriginals(e.target.checked)} />
-          <span>Include the original files, which may hold names and details you removed from the texts.</span>
-        </label>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="actions">
           <button type="button" onClick={props.onClose}>

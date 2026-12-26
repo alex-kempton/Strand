@@ -82,6 +82,16 @@ impl Known {
         .collect()
     }
 
+    /// The PDFs of all sources that can be shown.
+    pub fn pdfs(&self) -> HashSet<Id> {
+        self.usable()
+            .filter_map(|(_, c)| match &c.what {
+                What::AddSource { pdf, .. } => Some(*pdf),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn held(&self) -> usize {
         self.changes.values().filter(|(_, v)| *v == Verdict::Held).count()
     }

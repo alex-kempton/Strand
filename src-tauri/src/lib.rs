@@ -5,14 +5,14 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
 use strand_core::*;
-use tauri::ipc::{InvokeBody, Request};
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Manager, State};
 
 #[derive(Default)]
 struct App {
     project: Option<Project>,
-    /// The file being imported, until its text is frozen or abandoned.
-    pending_original: Option<Vec<u8>>,
+    /// The PDF being looked at, until it is added or abandoned.
+    pending_pdf: Option<Vec<u8>>,
 }
 
 type Shared<'a> = State<'a, Mutex<App>>;
@@ -46,7 +46,7 @@ impl App {
     fn opened(&mut self, project: Project) -> Reply<Snapshot> {
         let snapshot = project.snapshot()?;
         self.project = Some(project);
-        self.pending_original = None;
+        self.pending_pdf = None;
         Ok(snapshot)
     }
 
@@ -104,7 +104,7 @@ struct Kept {
     unshared: usize,
     private_memos: usize,
     has_folder: bool,
-    /// Made with version 1, which only an earlier Strand can open.
+    /// Only an earlier Strand can open it.
     old: bool,
 }
 
@@ -133,7 +133,7 @@ fn home(handle: AppHandle) -> Reply<Home> {
                 has_folder: glance.has_folder,
                 old: false,
             });
-        } else if let Some(name) = old_project_name(&path) {
+        } else if let Some(name) = old_project(&path) {
             projects.push(Kept {
                 path: shown,
                 name,
@@ -156,15 +156,6 @@ fn home(handle: AppHandle) -> Reply<Home> {
         backups.sort();
     }
     Ok(Home { projects, can_share: can_share(), backups })
-}
-
-fn old_project_name(path: &Path) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Old {
-        name: String,
-    }
-    let old: Old = serde_json::from_slice(&std::fs::read(path.join("project.json")).ok()?).ok()?;
-    Some(old.name)
 }
 
 /// Delete Strand's own copy of a project. Never one from an earlier version.
@@ -216,12 +207,7 @@ fn restore_backup(handle: AppHandle, app: Shared, path: String) -> Reply<Snapsho
 
 /// Returns where the backup went.
 #[tauri::command(async)]
-fn back_up(
-    handle: AppHandle,
-    app: Shared,
-    path: Option<String>,
-    originals: bool,
-) -> Reply<String> {
+fn back_up(handle: AppHandle, app: Shared, path: Option<String>) -> Reply<String> {
     let mut app = lock(&app);
     let project = app.project()?;
     let target = match path {
@@ -243,7 +229,7 @@ fn back_up(
                 .expect("some number is free")
         }
     };
-    project.back_up(&target, originals)?;
+    project.back_up(&target)?;
     Ok(target.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
 
@@ -267,23 +253,30 @@ fn source_text(app: Shared, id: Id) -> Reply<String> {
     Ok(lock(&app).project()?.source_text(id)?)
 }
 
-/// Receives the original file as raw bytes, which is far quicker than JSON.
+/// PDFs go to and from the interface as raw bytes, which is far quicker than JSON.
 #[tauri::command(async)]
-fn hold_original(app: Shared, request: Request) -> Reply<()> {
+fn source_pdf(app: Shared, id: Id) -> Reply<Response> {
+    Ok(Response::new(lock(&app).project()?.source_pdf(id)?))
+}
+
+#[tauri::command(async)]
+fn hold_pdf(app: Shared, request: Request) -> Reply<()> {
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err(failure("Expected a file."));
     };
-    lock(&app).pending_original = Some(bytes.clone());
+    lock(&app).pending_pdf = Some(bytes.clone());
     Ok(())
 }
 
 #[tauri::command(async)]
-fn freeze_source(app: Shared, source: NewSource) -> Reply<(Id, Snapshot)> {
+fn add_source(app: Shared, source: NewSource) -> Reply<(Id, Snapshot)> {
     let mut app = lock(&app);
-    let original = app.pending_original.take();
-    let added = app.change(|p| p.add_source(source, original.as_deref()));
+    let Some(pdf) = app.pending_pdf.take() else {
+        return Err(failure("Choose a PDF first."));
+    };
+    let added = app.change(|p| p.add_source(source, &pdf));
     if added.is_err() {
-        app.pending_original = original;
+        app.pending_pdf = Some(pdf);
     }
     added
 }
@@ -457,8 +450,9 @@ pub fn run() {
             join_as_new,
             join_as_existing,
             source_text,
-            hold_original,
-            freeze_source,
+            source_pdf,
+            hold_pdf,
+            add_source,
             remove_source,
             add_code,
             update_code,

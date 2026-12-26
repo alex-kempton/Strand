@@ -1,5 +1,5 @@
-// Turning what a PDF contains into readable text. Every function here is
-// pure, and the user sees and can undo the result before anything is frozen.
+// Turning what a PDF contains into text that reads well when quoted. This happens
+// once, when a source is added. The page itself is always there to compare with.
 
 export interface Line {
   text: string;
@@ -83,24 +83,4 @@ export function removeRepeated(pages: string[]): { pages: string[]; removed: str
       .trim();
   });
   return { pages: cleaned, removed };
-}
-
-/** Replace whole words, ignoring case and allowing line breaks inside names. */
-export function replaceAll(
-  pages: string[],
-  find: string,
-  replacement: string,
-): { pages: string[]; count: number } {
-  const words = find.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return { pages, count: 0 };
-  const pattern = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
-  const regex = new RegExp(`(?<![\\p{L}\\p{N}])${pattern}(?![\\p{L}\\p{N}])`, "giu");
-  let count = 0;
-  const replaced = pages.map((page) =>
-    page.replace(regex, () => {
-      count++;
-      return replacement;
-    }),
-  );
-  return { pages: replaced, count };
 }

@@ -16,10 +16,11 @@ pub struct Coder {
 pub struct Source {
     pub id: Id,
     pub title: String,
+    pub pdf: Id,
     pub sha256: Id,
     /// In Unicode code points.
     pub length: usize,
-    /// Where each page of the original starts, in code points.
+    /// Where each page of the PDF starts, in code points.
     pub pages: Vec<usize>,
     pub added_by: Id,
     pub added_at: String,
@@ -143,6 +144,8 @@ pub struct Snapshot {
     pub private: Vec<Id>,
     /// Sources and memos that were never shared, so they can still be taken back.
     pub unsent: Vec<Id>,
+    /// Sources whose PDF isn't on this computer yet.
+    pub without_pdf: Vec<Id>,
     pub folder: Option<String>,
     /// Changes that aren't in the shared folder yet.
     pub unshared: usize,
