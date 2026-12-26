@@ -427,6 +427,29 @@ mod tests {
     }
 
     #[test]
+    fn everything_new_is_marked_as_new() {
+        let (id, set, replaces) = (Id::of(b"x"), Set::new(), Heads::new());
+        let new = [
+            What::AddExplanation { statement: "x".into() },
+            What::EditExplanation { explanation: id, set: set.clone(), replaces: replaces.clone() },
+            What::DeleteExplanation { explanation: id, replaces: replaces.clone() },
+            What::AddRival { explanations: [id, id] },
+            What::RemoveRival { removes: vec![id] },
+            What::AddEvidence { explanation: id, source: id, start: 0, end: 1, bearing: Bearing::Unsure, why: "".into() },
+            What::RemoveEvidence { removes: vec![id] },
+            What::AddPuzzle { source: id, start: 0, end: 1, text: "x".into() },
+            What::EditPuzzle { puzzle: id, set: set.clone(), replaces: replaces.clone() },
+            What::RemovePuzzle { removes: vec![id] },
+        ];
+        assert_eq!(new.len(), NEW_KINDS.len());
+        let format = |what| format_of(&Change { what, by: Some(id), on: "".into(), at: "".into() }.line().unwrap());
+        assert!(new.into_iter().all(|what| format(what) == FORMAT));
+        // Whatever else a change says.
+        assert_eq!(format(What::Note { text: "{\"change\":\"add-puzzle\"".into() }), OLDEST);
+        assert_eq!(format(What::EditCode { code: id, set, replaces }), OLDEST);
+    }
+
+    #[test]
     fn memo_links_lose_their_titles() {
         let id = Id::of(b"x");
         for (before, after) in [
