@@ -206,7 +206,7 @@ still missing come last, so that they don't hold up anything else.
 | Incomplete, damaged, or being downloaded | Tries again later. Says so if it lasts |
 | Online-only | Opens it, which asks OneDrive or Nextcloud to download it |
 | Depends on something that isn't here | Holds it: "Waiting for a file from Ben" |
-| A PDF that is missing or incomplete | Everything else goes on. Says which one is missing |
+| A PDF that is missing, incomplete or damaged | Everything else goes on. Says which one is missing |
 | Made by a newer Strand, or containing anything unknown | Holds it and asks you to update |
 | Breaks a rule below | Refuses that change and whatever depends on it, and says whose file it was in |
 | A conflicted copy or any other unexpected file | Ignores it and says so. It can't hold anything new, because different files never share a name |

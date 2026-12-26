@@ -368,7 +368,7 @@ export function Reader(props: {
         {error && <p className="error" role="alert">{error}</p>}
         {!arrived && (
           <p className="warning">
-            The PDF hasn't arrived from the shared folder yet. It appears here as soon as it does.
+            The PDF isn't on this computer yet, or was damaged. It appears here as soon as it arrives from the shared folder.
           </p>
         )}
         <div

@@ -634,7 +634,7 @@ fn work_does_not_wait_for_a_pdf() {
     t.ben.receive();
     assert_eq!(t.ben.state().codings.len(), 1);
     assert_eq!(t.ben.snap().without_pdf, [s]);
-    assert!(messages(&t.ben).contains("The PDF of \u{201c}Interview 2\u{201d} hasn't arrived yet"));
+    assert!(messages(&t.ben).contains("The PDF of \u{201c}Interview 2\u{201d} isn't here yet"));
     // Everyone has the same project, with or without it.
     assert_eq!(t.ben.snap().fingerprint, t.ana.snap().fingerprint);
     fs::remove_file(t.ben.folder.join(&pdf)).unwrap();
@@ -642,6 +642,19 @@ fn work_does_not_wait_for_a_pdf() {
     t.ben.receive();
     assert_eq!(t.ben.project.source_pdf(s).unwrap(), b"%PDF-1.4 second");
     assert_eq!(messages(&t.ben), "");
+}
+
+#[test]
+fn a_damaged_pdf_is_fetched_again_and_holds_nothing_up() {
+    let mut t = team();
+    let name = format!("{}.pdf", Id::of(PDF));
+    fs::write(t.dir.path().join("Ben/pdfs").join(&name), b"%PDF-1.4 as it l").unwrap();
+    assert!(t.ben.project.source_pdf(t.source).is_err());
+    let backup = t.dir.path().join("b.strandbackup");
+    t.ben.project.back_up(&backup).unwrap();
+    assert_eq!(t.ben.snap().without_pdf, [t.source]);
+    t.ben.receive();
+    assert_eq!(t.ben.project.source_pdf(t.source).unwrap(), PDF);
 }
 
 #[test]
@@ -670,6 +683,10 @@ fn projects_from_before_are_left_alone() {
     assert!(error.contains("earlier version"), "{error}");
     assert!(Project::glance(&root).is_err());
     assert_eq!(strand_core::old_project(&root).as_deref(), Some("Old study"));
+    // Nor a backup of one.
+    let restored = dir.path().join("restored");
+    let error = Project::restore(&root.join("project.db"), &restored).err().unwrap().to_string();
+    assert!(error.contains("earlier version") && !restored.exists(), "{error}");
     assert_eq!(list(&root), before);
 }
 

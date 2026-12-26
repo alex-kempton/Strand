@@ -279,21 +279,29 @@ impl Store {
         place(&self.root, &format!("{PDFS}/{sha256}.pdf"), bytes)
     }
 
-    /// Only if it still matches its SHA-256.
+    /// Only if it still matches its SHA-256. A damaged one is set aside, so that a
+    /// good one can be fetched again and nothing else is held up.
     pub fn pdf(&self, sha256: Id) -> Result<Option<Vec<u8>>> {
-        match fs::read(self.pdf_dir().join(format!("{sha256}.pdf"))) {
+        let path = self.pdf_dir().join(format!("{sha256}.pdf"));
+        match fs::read(&path) {
             Ok(bytes) if Id::of(&bytes) == sha256 => Ok(Some(bytes)),
-            Ok(_) => msg("A PDF was damaged on this computer. Restore a backup, or join the shared project again."),
+            Ok(_) => {
+                fs::rename(&path, path.with_extension("damaged"))?;
+                Ok(None)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
 
     pub fn remove_pdf(&self, sha256: Id) -> Result<()> {
-        match fs::remove_file(self.pdf_dir().join(format!("{sha256}.pdf"))) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+        for extension in ["pdf", "damaged"] {
+            match fs::remove_file(self.pdf_dir().join(format!("{sha256}.{extension}"))) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     pub fn pdf_ids(&self) -> Result<HashSet<Id>> {

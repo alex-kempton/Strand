@@ -387,7 +387,7 @@ impl Project {
     /// The PDF, after checking that it still matches its SHA-256.
     pub fn source_pdf(&self, id: Id) -> Result<Vec<u8>> {
         let pdf = self.store.pdf(self.source(id)?.pdf)?;
-        pdf.ok_or_else(|| Error::Message("This PDF hasn't arrived on this computer yet.".into()))
+        pdf.ok_or_else(|| Error::Message("This PDF isn't on this computer yet, or it was damaged.".into()))
     }
 
     /// Take back a source with all coding and readings of it. Only possible
@@ -1154,7 +1154,7 @@ impl Project {
         }
         let pdfs = self.store.pdf_ids()?;
         for source in self.state.sources.iter().filter(|s| !pdfs.contains(&s.pdf)) {
-            out.push(format!("The PDF of \u{201c}{}\u{201d} hasn't arrived yet. Strand keeps trying.", source.title));
+            out.push(format!("The PDF of \u{201c}{}\u{201d} isn't here yet, or was damaged. Strand keeps looking for it in the shared folder.", source.title));
         }
         for (who, files, _) in count(self.seen.newer.iter().map(owner).collect()) {
             out.push(format!("{files} from {who} can only be read by a newer version of Strand. Please update."));
