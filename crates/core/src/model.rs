@@ -51,8 +51,7 @@ pub struct Code {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Interpretation {
     pub id: Id,
-    /// `first`: what something means to the people studied, as someone understands it.
-    /// `second`: what someone thinks is going on.
+    /// `first` or `second`. No longer used or shown, see `docs/FORMAT.md`.
     pub order: String,
     pub title: String,
     pub text: String,

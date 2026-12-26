@@ -1,21 +1,11 @@
 // How interpretations are written down, and how they are shown.
 
-import type { Bearing, Interpretation, InterpretationEdit, Order } from "./api";
+import type { Bearing, Interpretation, InterpretationEdit } from "./api";
 
 export type Status = "question" | "considering" | "holding" | "rejected";
 
-export const ORDERS: Record<Order, { name: string; asks: string; hint: string }> = {
-  first: {
-    name: "First order",
-    asks: "What does this mean to them?",
-    hint: "What something means to the people you study, as you understand it.",
-  },
-  second: {
-    name: "Second order",
-    asks: "What do you think is going on?",
-    hint: "Your own understanding of it, drawing on passages, field notes and first-order interpretations.",
-  },
-};
+export const ASKS = "What does this mean?";
+export const HINT = "What something means to the people you study, or what you think is going on.";
 export const STATUSES: Record<Status, string> = {
   question: "Open question",
   considering: "Considering",

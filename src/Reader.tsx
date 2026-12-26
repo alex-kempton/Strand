@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alignPage, isFound, passageOf, runsOn, type Aligned } from "./align";
 import type { Run } from "./App";
-import { api, problem, type Bearing, type Coding, type Evidence, type Interpretation, type Order, type Snapshot, type Source } from "./api";
+import { api, problem, type Bearing, type Coding, type Evidence, type Interpretation, type Snapshot, type Source } from "./api";
 import { flatten, nextColour } from "./CodeTree";
 import { shownVersion } from "./Decisions";
 import { BEARING_COLOURS, titled } from "./interpret";
@@ -89,7 +89,7 @@ export function Reader(props: {
   const [shown, setShown] = useState<string[]>([]);
   // The passage being read closely, which may not be marked yet.
   const [focus, setFocus] = useState<{ start: number; end: number } | null>(null);
-  const [adding, setAdding] = useState<Order | null>(null);
+  const [adding, setAdding] = useState(false);
   const [asking, setAsking] = useState<"remove" | "reopen" | null>(null);
   const [quotedIn, setQuotedIn] = useState<Interpretation | null>(null);
   // Selected by touch, waiting for the "Code this" button.
@@ -314,13 +314,13 @@ export function Reader(props: {
   const leave = () => {
     setShown([]);
     setFocus(null);
-    setAdding(null);
+    setAdding(false);
   };
 
   /** Read the selection closely: show what is known about it, and room to add to that. */
-  const read = (then: Order | null) => {
+  const read = () => {
     if (!picked) return;
-    setAdding(then);
+    setAdding(true);
     const passage = { start: toCodePoints(text, picked.start), end: toCodePoints(text, picked.end) };
     setShown(marks.filter((m) => m.start === passage.start && m.end === passage.end).map((m) => m.id));
     setFocus(passage);
@@ -348,7 +348,7 @@ export function Reader(props: {
     const done = await run(async () => {
       if ("create" in into) {
         const { title, text } = titled(into.create);
-        return api.addInterpretation("first", title, addBlock(text, block), false, null);
+        return api.addInterpretation(title, addBlock(text, block), false, null);
       }
       const { heads, ...now } = shownVersion(into, snap);
       const [, after] = await api.updateInterpretation(into.id, { ...now, text: addBlock(now.text, block) }, now, heads);
@@ -367,7 +367,7 @@ export function Reader(props: {
     const ids = (target as Element).closest<HTMLElement>("mark[data-ids]")?.dataset.ids?.split(" ");
     if (!ids) return;
     setShown(ids);
-    setAdding(null);
+    setAdding(false);
     setFocus(shortest(marks.filter((m) => ids.includes(m.id))));
     openDetails();
   };
@@ -568,7 +568,7 @@ function CodePicker(props: {
   onQuote: (into: Interpretation | { create: string }) => void;
   /** Quote in what is open beside, without asking where. */
   onQuoteHere?: () => void;
-  onRead: (then: Order) => void;
+  onRead: () => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -589,7 +589,7 @@ function CodePicker(props: {
   if (create && !options.some((o) => o.label.toLowerCase() === wanted)) {
     options.push({
       key: "new",
-      label: quoting ? `New, first order: “${create}”` : `Create “${create}”`,
+      label: quoting ? `New interpretation: “${create}”` : `Create “${create}”`,
       pick: () => (quoting ? props.onQuote : props.onPick)({ create }),
     });
   }
@@ -654,11 +654,8 @@ function CodePicker(props: {
         ))}
       </ul>
       <div className="picker-actions">
-        <button className="as-first" onClick={() => props.onRead("first")}>
-          First order…
-        </button>
-        <button className="as-second" onClick={() => props.onRead("second")}>
-          Second order…
+        <button className="interpret-this" onClick={props.onRead}>
+          Interpret…
         </button>
         <button
           className="switch"

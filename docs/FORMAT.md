@@ -99,13 +99,12 @@ in whatever people write themselves.
 
 ### Interpretations
 
-There is one kind of interpretation. Its `order` says whose understanding it puts into words:
+There is one kind of interpretation. It can say what something means to the people studied, or what
+the researcher thinks is going on.
 
-- `first`: what something means to the people studied, as the researcher understands it.
-- `second`: what the researcher thinks is going on.
-
-The orders aren't stages. An interpretation can move either way, and its earlier order
-stays in the history. Nothing links the two except links that people write themselves.
+Its `order` (`first` or `second`) used to tell these apart. Strand no longer uses or shows it, but it is
+still part of version 5, so that projects that have it can be opened: new interpretations get `first`, and an
+order that is there already is left alone. It can go when the format next changes.
 
 Its `status` is one text: `question`, `considering`, `holding` or `rejected`, and on the
 lines below it why. A rejection always has a reason. There is no "proven".

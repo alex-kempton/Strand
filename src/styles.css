@@ -227,13 +227,8 @@ aside .interpreted li { display: grid; grid-template-columns: minmax(0, 1fr); ga
 .choices { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .choices legend { padding: 0; margin-bottom: 4px; }
 .choices label { display: flex; gap: 6px; align-items: baseline; }
-nav h3, .interpretation h3 { font-size: 13px; font-weight: 500; margin: 0; }
-nav .order { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-nav .order > :not(.section-head) { margin-left: 10px; }
-nav .order h3 { margin-left: 10px; color: var(--muted); }
+.interpretation h3 { font-size: 13px; font-weight: 500; margin: 0; }
 nav .rejected .label { color: var(--muted); }
-.orders [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.orders button:disabled { opacity: 0.6; }
 .standing { display: grid; gap: 8px; }
 .standing textarea { resize: vertical; }
 .interpretation > * { flex-shrink: 0; min-width: 0; }

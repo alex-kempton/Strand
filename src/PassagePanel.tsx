@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Run } from "./App";
-import { api, type Bearing, type Evidence, type Interpretation, type Order, type Snapshot } from "./api";
-import { BEARING_COLOURS, BEARINGS, isRejected, ORDERS, titled } from "./interpret";
+import { api, type Bearing, type Evidence, type Interpretation, type Snapshot } from "./api";
+import { ASKS, BEARING_COLOURS, BEARINGS, isRejected, titled } from "./interpret";
 import { RemoveEvidence } from "./InterpretationView";
 import { when } from "./ui";
 
@@ -24,9 +24,9 @@ export function PassagePanel(
     source: string;
     passage: Passage;
     evidence: Evidence[];
-    /** Writing an interpretation of this order. */
-    adding: Order | null;
-    onAdding: (order: Order | null) => void;
+    /** Writing an interpretation of it. */
+    adding: boolean;
+    onAdding: (adding: boolean) => void;
     onOpen: (id: string) => void;
   },
 ) {
@@ -35,11 +35,10 @@ export function PassagePanel(
     <section className="about-passage">
       <q>{passage.quote}</q>
       {adding ? (
-        <InterpretForm key={adding} {...props} order={adding} onDone={() => onAdding(null)} />
+        <InterpretForm {...props} onDone={() => onAdding(false)} />
       ) : (
         <div className="row">
-          <button id="as-first" onClick={() => onAdding("first")}>First order…</button>
-          <button id="as-second" onClick={() => onAdding("second")}>Second order…</button>
+          <button id="interpret-this" onClick={() => onAdding(true)}>Interpret…</button>
         </div>
       )}
       {evidence.length > 0 && <h2>Interpretations</h2>}
@@ -48,10 +47,7 @@ export function PassagePanel(
           const about = snap.interpretations.find((i) => i.id === e.interpretation);
           return (
             <li key={e.id} style={{ borderColor: BEARING_COLOURS[e.bearing] }}>
-              <small>
-                {about && `${ORDERS[about.order].name}. `}
-                {BEARINGS[e.bearing]}:
-              </small>
+              <small>{BEARINGS[e.bearing]}:</small>
               <button className="link" onClick={() => props.onOpen(e.interpretation)}>
                 {about?.title ?? "Unknown interpretation"}
               </button>
@@ -98,9 +94,9 @@ function Choices({ from }: { from: Interpretation[] }) {
 }
 
 /** Link a passage to an interpretation: a new one, or one that is there already. */
-function InterpretForm(props: Common & { source: string; passage: Passage; order: Order; onDone: () => void }) {
-  const { source, passage, order, snap, run, onSnap } = props;
-  const key = `${source}:${passage.start}-${passage.end}:${order}`;
+function InterpretForm(props: Common & { source: string; passage: Passage; onDone: () => void }) {
+  const { source, passage, snap, run, onSnap } = props;
+  const key = `${source}:${passage.start}-${passage.end}`;
   const [draft, setDraft] = useState<Draft>(
     // Something new is written because of this passage. How it bears on something else is for the reader to say.
     () => drafts.get(key) ?? { target: "", written: "", isPrivate: false, bearing: "supports", why: "" },
@@ -112,7 +108,7 @@ function InterpretForm(props: Common & { source: string; passage: Passage; order
     setDraft(next);
   };
   const { target, written, isPrivate, bearing, why } = draft;
-  const existing = snap.interpretations.filter((i) => i.order === order);
+  const existing = snap.interpretations;
   return (
     <form
       className="interpret-form"
@@ -125,7 +121,7 @@ function InterpretForm(props: Common & { source: string; passage: Passage; order
           let id = target;
           if (!id) {
             const { title, text } = titled(written);
-            const [added, after] = await api.addInterpretation(order, title, text, isPrivate, null);
+            const [added, after] = await api.addInterpretation(title, text, isPrivate, null);
             // It exists now, so trying again mustn't add another.
             edit({ target: added, written: "" });
             onSnap(after);
@@ -140,7 +136,7 @@ function InterpretForm(props: Common & { source: string; passage: Passage; order
         props.onDone();
       }}
     >
-      <h2>{ORDERS[order].name}</h2>
+      <h2>Interpretation</h2>
       {existing.length > 0 && (
         <select
           id="interpret-as"
@@ -159,8 +155,8 @@ function InterpretForm(props: Common & { source: string; passage: Passage; order
           <textarea
             id="interpret"
             rows={5}
-            aria-label={ORDERS[order].asks}
-            placeholder={`${ORDERS[order].asks} The first line becomes the title.`}
+            aria-label={ASKS}
+            placeholder={`${ASKS} The first line becomes the title.`}
             value={written}
             onChange={(e) => edit({ written: e.target.value })}
           />

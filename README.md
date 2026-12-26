@@ -6,9 +6,8 @@ An app for Mac, Linux and iPad for interpreting qualitative texts together. *Str
   same file.
 - **Write field notes** in Strand. A draft stays on your computer. When you finish it, it
   becomes a PDF that you can code, quote and link like any other source.
-- **Write interpretations**, with the source beside you. *First order* is what something means
-  to the people you study, as you understand it. *Second order* is what you think is going on. They
-  aren't steps to climb: move back and forth, and move an interpretation when you see it differently.
+- **Write interpretations**, with the source beside you. They can say what
+  something means to the people you study, or what you think is going on.
 - **Keep them close to the text.** Quotes land where you are writing and lead back to their
   place. Gather passages that support an interpretation, challenge it, or that you're unsure about. Type
   `[[` to link to anything in the project.

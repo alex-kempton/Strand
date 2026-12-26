@@ -11,7 +11,6 @@ import {
   type DecorationSet,
 } from "@codemirror/view";
 import { useEffect, useRef, type RefObject } from "react";
-import { ORDERS } from "./interpret";
 import { describe, findLinks, insertBlock, writeLink, type Link, type Named, type Names, type Target } from "./links";
 
 type Open = (target: Target) => void;
@@ -137,7 +136,7 @@ function suggest(context: CompletionContext, names: Names): CompletionResult | n
     options: [
       ...names.codes.map((c) => option("code", c.id, c.name)),
       ...names.sources.map((s) => option("source", s.id, s.title, s.note ? "field note" : "source")),
-      ...names.interpretations.map((i) => option("interpretation", i.id, i.title, ORDERS[i.order].name.toLowerCase())),
+      ...names.interpretations.map((i) => option("interpretation", i.id, i.title)),
     ],
   };
 }

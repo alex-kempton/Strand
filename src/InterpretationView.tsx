@@ -7,12 +7,11 @@ import {
   type HistoryEntry,
   type Interpretation,
   type InterpretationEdit,
-  type Order,
   type Snapshot,
 } from "./api";
 import { DecisionCard, decisionOn, KeptCard, shownVersion, whose, type Before } from "./Decisions";
 import { FromFile } from "./FromFile";
-import { BEARINGS, editable, isRejected, ORDERS, readStatus, STATUSES, titled, writeStatus, type Status } from "./interpret";
+import { ASKS, BEARINGS, editable, HINT, isRejected, readStatus, STATUSES, titled, writeStatus, type Status } from "./interpret";
 import { mentionedIn, placeName, type Target } from "./links";
 import { MentionedIn } from "./MentionedIn";
 import { PrivateChoice } from "./PassagePanel";
@@ -130,7 +129,7 @@ export function InterpretationView(props: {
   const canChoose = isPrivate || snap.unsent.includes(id);
   const decision = decisionOn(snap, id, "text");
   const short = snap.decisions.filter((d) => d.item === id && d.field !== "text");
-  const open = (field: "order" | "title" | "status") => short.some((d) => d.field === field);
+  const open = (field: "title" | "status") => short.some((d) => d.field === field);
   const current = shownVersion(stored, snap, textHeads(base.current)).heads.text?.[0];
   const others = snap.evidence.some((e) => e.interpretation === id && e.coder !== snap.me);
   /** Settle the texts, after saving what was being typed in one of them. */
@@ -162,7 +161,6 @@ export function InterpretationView(props: {
     clearTimeout(timer.current);
     timer.current = setTimeout(() => void save(), 1500);
   };
-  const { asks, hint } = ORDERS[stored.order];
 
   return (
     <div className="writing interpretation">
@@ -171,27 +169,13 @@ export function InterpretationView(props: {
         <DecisionCard key={d.field} decision={d} snap={snap} onSnap={onSnap} />
       ))}
       <div className="row">
-        <div className="tabs orders" role="group" aria-label="Order">
-          {(Object.keys(ORDERS) as Order[]).map((order) => (
-            <button
-              key={order}
-              id={`order-${order}`}
-              aria-pressed={stored.order === order}
-              title={ORDERS[order].hint}
-              disabled={open("order")}
-              onClick={() => stored.order !== order && void change(stored, { order })}
-            >
-              {ORDERS[order].name}
-            </button>
-          ))}
-        </div>
         <span className="spacer" />
         <span className="hint" role="status">
           {saved ? "Saved" : "Saving…"}
         </span>
       </div>
       <label className="field">
-        <span title={hint}>{asks}</span>
+        <span title={HINT}>{ASKS}</span>
         <input
           className="code-name"
           id="title"
@@ -425,7 +409,7 @@ function Beside(props: Linked) {
                 <button onClick={() => props.onOpen({ kind: "interpretation", id: r.id })}>{r.title}</button>
               </h2>
               <p className="hint">
-                {ORDERS[r.order].name}. {STATUSES[readStatus(r.status).status]}
+                {STATUSES[readStatus(r.status).status]}
                 {own && (
                   <button
                     onClick={async () => {
@@ -448,7 +432,6 @@ function Beside(props: Linked) {
         {adding ? (
           <NewInterpretation
             snap={snap}
-            order={now.order}
             rivalOf={now.id}
             run={run}
             onCancel={() => setAdding(false)}
@@ -514,7 +497,7 @@ function EvidenceFor(props: Linked) {
     <>
       {all.length === 0 && (
         <p className="hint">
-          No passages yet. Select words in a source and choose “{ORDERS[interpretation.order].name}…”.
+          No passages yet. Select words in a source and choose “Interpret…”.
         </p>
       )}
       {(Object.keys(BEARINGS) as Bearing[]).map((bearing) => {
@@ -553,14 +536,13 @@ const beginnings = new Map<string, string>();
 /** Write down a new interpretation, perhaps as a rival of another. */
 export function NewInterpretation(props: {
   snap: Snapshot;
-  order: Order;
   rivalOf?: string;
   run: Run;
   onAdded: (id: string, snap: Snapshot) => void;
   onCancel: () => void;
 }) {
-  const { snap, order, rivalOf } = props;
-  const key = `${snap.id}:${order}:${rivalOf ?? ""}`;
+  const { snap, rivalOf } = props;
+  const key = `${snap.id}:${rivalOf ?? ""}`;
   const [written, setWritten] = useState(beginnings.get(key) ?? "");
   const [isPrivate, setPrivate] = useState(rivalOf !== undefined && snap.private.includes(rivalOf));
   const [busy, setBusy] = useState(false);
@@ -576,16 +558,16 @@ export function NewInterpretation(props: {
         if (busy) return;
         setBusy(true);
         const { title, text } = titled(written);
-        const added = await props.run(() => api.addInterpretation(order, title, text, isPrivate, rivalOf ?? null));
+        const added = await props.run(() => api.addInterpretation(title, text, isPrivate, rivalOf ?? null));
         setBusy(false);
         if (!added) return;
         edit("");
         props.onAdded(...added);
       }}
     >
-      {!rivalOf && <h2>{ORDERS[order].name}</h2>}
+      {!rivalOf && <h2>New interpretation</h2>}
       <label className="field">
-        {rivalOf ? "How else could this be understood?" : ORDERS[order].asks}
+        {rivalOf ? "How else could this be understood?" : ASKS}
         <textarea
           id="new-interpretation"
           rows={5}
@@ -594,7 +576,7 @@ export function NewInterpretation(props: {
           value={written}
           onChange={(e) => edit(e.target.value)}
         />
-        {!rivalOf && <small>{ORDERS[order].hint}</small>}
+        {!rivalOf && <small>{HINT}</small>}
       </label>
       <PrivateChoice checked={isPrivate} onChange={setPrivate} />
       <div className="row">

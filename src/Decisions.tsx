@@ -8,12 +8,11 @@ import {
   type KeptDespite,
   type Interpretation,
   type InterpretationEdit,
-  type Order,
   type Snapshot,
   type Version,
   problem,
 } from "./api";
-import { editable, ORDERS, readStatus, STATUSES } from "./interpret";
+import { editable, readStatus, STATUSES } from "./interpret";
 import { Dialog, when } from "./ui";
 
 const FIELDS: Record<Field, string> = {
@@ -23,7 +22,7 @@ const FIELDS: Record<Field, string> = {
   parent: "place in the tree",
   title: "title",
   text: "text",
-  order: "first or second order",
+  order: "order",
   status: "how you see it",
 };
 
@@ -80,13 +79,12 @@ export function DecisionCard(props: {
       const { status, why } = readStatus(value ?? "");
       return why ? `${STATUSES[status]}: ${why}` : STATUSES[status];
     }
-    if (d.field === "order") return ORDERS[value as Order].name;
     return value || <em>Empty</em>;
   };
   return (
     <fieldset className="conflict">
       <legend>
-        {["order", "status"].includes(d.field) ? `“${d.subject}”` : d.subject}: {FIELDS[d.field]}
+        {d.field === "status" ? `“${d.subject}”` : d.subject}: {FIELDS[d.field]}
       </legend>
       {d.versions.map((v) => (
         <label key={v.ids[0]} className="option">

@@ -1,5 +1,5 @@
-import type { Interpretation, Order, Snapshot } from "./api";
-import { isRejected, ORDERS, readStatus } from "./interpret";
+import type { Interpretation, Snapshot } from "./api";
+import { HINT, isRejected, readStatus } from "./interpret";
 import { day } from "./ui";
 
 /** Field notes in the list: those still being written, and then the rest, latest first. */
@@ -48,11 +48,11 @@ export function FieldNotes(props: {
   );
 }
 
-/** Interpretations of both orders. No counts: what is rare can matter most. */
+/** No counts: what is rare can matter most. */
 export function Interpretations(props: {
   snap: Snapshot;
   current: string | null;
-  onAdd: (order: Order) => void;
+  onAdd: () => void;
   onOpen: (id: string) => void;
 }) {
   const { snap } = props;
@@ -63,45 +63,29 @@ export function Interpretations(props: {
     <section>
       <div className="section-head">
         <h2>Interpretations</h2>
+        <button className="plus" title="Add an interpretation" aria-label="Add an interpretation" onClick={props.onAdd}>
+          +
+        </button>
       </div>
-      {(Object.keys(ORDERS) as Order[]).map((order) => {
-        const { name, hint } = ORDERS[order];
-        const here = sorted.filter((i) => i.order === order);
-        return (
-          <div key={order} className={`order ${order}`}>
-            <div className="section-head">
-              <h3>{name}</h3>
+      <ul className="interpretations">
+        {sorted.map((i) => {
+          const { status } = readStatus(i.status);
+          return (
+            <li key={i.id} className={status}>
               <button
-                className="plus"
-                title={`Add a ${name.toLowerCase()} interpretation`}
-                aria-label={`Add a ${name.toLowerCase()} interpretation`}
-                onClick={() => props.onAdd(order)}
+                title={i.title}
+                aria-current={props.current === i.id ? "true" : undefined}
+                onClick={() => props.onOpen(i.id)}
               >
-                +
+                <span className="label">{i.title}</span>
+                {status !== "considering" && <span className="tag">{status}</span>}
+                {snap.private.includes(i.id) && <span className="tag">private</span>}
               </button>
-            </div>
-            <ul>
-              {here.map((i) => {
-                const { status } = readStatus(i.status);
-                return (
-                  <li key={i.id} className={status}>
-                    <button
-                      title={i.title}
-                      aria-current={props.current === i.id ? "true" : undefined}
-                      onClick={() => props.onOpen(i.id)}
-                    >
-                      <span className="label">{i.title}</span>
-                      {status !== "considering" && <span className="tag">{status}</span>}
-                      {snap.private.includes(i.id) && <span className="tag">private</span>}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-            {here.length === 0 && <p className="hint">{hint}</p>}
-          </div>
-        );
-      })}
+            </li>
+          );
+        })}
+      </ul>
+      {sorted.length === 0 && <p className="hint">{HINT}</p>}
     </section>
   );
 }

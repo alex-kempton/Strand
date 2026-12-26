@@ -47,10 +47,9 @@ export interface Coding {
   quote: string;
   created_at: string;
 }
-export type Order = "first" | "second";
 export interface InterpretationEdit {
-  /** What something means to the people studied, or what someone thinks is going on. */
-  order: Order;
+  /** Part of project format 5, but no longer used or shown. Passed back unchanged. */
+  order: string;
   title: string;
   text: string;
   /** See `readStatus`. */
@@ -205,8 +204,8 @@ export const api = {
   addCoding: (source: string, code: string, start: number, end: number, quote: string) =>
     invoke<Snapshot>("add_coding", { source, code, start, end, quote }),
   removeCoding: (id: string) => invoke<Snapshot>("remove_coding", { id }),
-  addInterpretation: (order: Order, title: string, text: string, isPrivate: boolean, rivalOf: string | null) =>
-    invoke<[string, Snapshot]>("add_interpretation", { order, title, text, private: isPrivate, rivalOf }),
+  addInterpretation: (title: string, text: string, isPrivate: boolean, rivalOf: string | null) =>
+    invoke<[string, Snapshot]>("add_interpretation", { order: "first", title, text, private: isPrivate, rivalOf }),
   /** Also returns the versions that now hold exactly what was typed. */
   updateInterpretation: (id: string, edit: InterpretationEdit, before: InterpretationEdit, heads: Heads) =>
     invoke<[Heads, Snapshot]>("update_interpretation", { id, edit, before, heads }),

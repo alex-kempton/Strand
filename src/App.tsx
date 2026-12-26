@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, problem, type HistoryEntry, type Home, type Order, type Snapshot } from "./api";
+import { api, problem, type HistoryEntry, type Home, type Snapshot } from "./api";
 import { BackupDialog } from "./BackupDialog";
 import { CodeTree } from "./CodeTree";
 import { CodeView } from "./CodeView";
@@ -22,7 +22,7 @@ export type View =
   | { kind: "source"; id: string; at?: number; visit?: number; beside?: string }
   | { kind: "code"; id: string }
   | { kind: "interpretation"; id: string }
-  | { kind: "new"; order: Order }
+  | { kind: "new" }
   // A field note being written.
   | { kind: "note"; id: string }
   | { kind: "import"; file: File }
@@ -62,7 +62,8 @@ export function App() {
   const setSnap = useCallback((next: Snapshot) => {
     if (latest.current && latest.current.revision > next.revision) return;
     latest.current = next;
-    showSnap(next);
+    // Versions of what is no longer shown are nothing to decide about.
+    showSnap({ ...next, decisions: next.decisions.filter((d) => d.field !== "order") });
   }, []);
 
   const refreshHome = useCallback(() => {
@@ -167,10 +168,10 @@ export function App() {
     else if (target.kind === "interpretation") openInterpretation(target.id);
     else go({ kind: "code", id: target.id });
   };
-  const writeBeside = async (order: Order) => {
+  const writeBeside = async () => {
     const added = await run(async () => {
       await flush.current?.();
-      return api.addInterpretation(order, "Untitled", "", false, null);
+      return api.addInterpretation("Untitled", "", false, null);
     });
     if (added) {
       setSnap(added[1]);
@@ -345,7 +346,7 @@ export function App() {
         <Interpretations
           snap={snap}
           current={interpretation ? interpretation.id : null}
-          onAdd={(order) => go({ kind: "new", order })}
+          onAdd={() => go({ kind: "new" })}
           onOpen={openInterpretation}
         />
         <CodeTree
@@ -376,14 +377,13 @@ export function App() {
                   aria-label="Write alongside this source"
                   value=""
                   onChange={({ target: { value } }) =>
-                    value === "first" || value === "second" ? void writeBeside(value) : openBeside(value)
+                    value === "new" ? void writeBeside() : openBeside(value)
                   }
                 >
                   <option value="" disabled>
                     Write alongside…
                   </option>
-                  <option value="first">New, first order</option>
-                  <option value="second">New, second order</option>
+                  <option value="new">New interpretation</option>
                   {snap.interpretations.map((i) => (
                     <option key={i.id} value={i.id}>
                       {i.title}
@@ -456,9 +456,7 @@ export function App() {
         {view?.kind === "new" && (
           <div className="code-view">
             <NewInterpretation
-              key={view.order}
               snap={snap}
-              order={view.order}
               run={run}
               onCancel={() => setView(null)}
               onAdded={(id, next) => {
