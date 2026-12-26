@@ -619,7 +619,10 @@ try {
   // Both change their view of it, differently.
   await ben.click(".choices label", "Rejected");
   await ben.find("#save-explanation:disabled");
+  await ben.click(".choices label", "Considering");
   await ben.type("#status-why", "One nurse was enough");
+  // A reason that was typed first stays.
+  await ben.click(".choices label", "Rejected");
   await ben.click("#save-explanation:not(:disabled)");
   await ben.find("#save-explanation:disabled");
   await ana.click(".choices label", "Holding for now");
@@ -635,6 +638,9 @@ try {
   await ana.click(".conflict .option", "Rejected: One nurse was enough");
   await ana.click(".conflict .decide:not(:disabled)");
   await ana.find(".explanations .rejected", "Trust needs time.");
+  // What is below moves up when the choice is gone.
+  await ana.find(".explanation-view:not(:has(.conflict))");
+  await sleep(300);
   await ana.click("button", "Show its story");
   await ana.find(".history", "kept Ben's view of it over their own");
 

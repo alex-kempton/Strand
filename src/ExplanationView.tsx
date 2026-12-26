@@ -88,7 +88,7 @@ export function ExplanationView(props: {
   const before = readStatus(from.status);
   const statement = draft?.statement ?? from.statement;
   const status = draft?.status ?? before.status;
-  // A reason belongs to one view of it, not to the next.
+  // An earlier reason belongs to that view of it, not to the next.
   const why = draft?.why ?? (status === before.status ? before.why : "");
   const after = { statement: statement.trim(), status: writeStatus(status, why) };
   const changed = after.statement !== from.statement || after.status !== from.status;
@@ -145,7 +145,7 @@ export function ExplanationView(props: {
           <legend>How do you see it now?</legend>
           {(Object.keys(STATUSES) as Status[]).map((s) => (
             <label key={s}>
-              <input type="radio" name="status" value={s} checked={status === s} onChange={() => edit({ status: s, why: undefined })} />
+              <input type="radio" name="status" value={s} checked={status === s} onChange={() => edit({ status: s })} />
               {STATUSES[s]}
             </label>
           ))}

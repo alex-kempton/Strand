@@ -437,7 +437,7 @@ export function Reader(props: {
             source={source.id}
             passage={passage}
             readings={readings.filter(isHere)}
-            only={adding !== null}
+            closed={adding !== null}
             snap={snap}
             run={run}
             onSnap={onSnap}
