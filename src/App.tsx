@@ -11,6 +11,7 @@ import type { Insert } from "./MemoEditor";
 import { MemoView } from "./MemoView";
 import { Reader } from "./Reader";
 import { ShareDialog } from "./ShareDialog";
+import { Resizer, SideBarToggle, useSideBar } from "./SideBar";
 import { changes, Dialog, when } from "./ui";
 import { Join, Welcome } from "./Welcome";
 
@@ -34,7 +35,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [coder, setCoder] = useState("");
   const [home, setHome] = useState<Home | null>(null);
-  const [listOpen, setListOpen] = useState(() => window.innerWidth > 1000);
+  const list = useSideBar("list", { usual: 270, min: 180, max: 480 });
+  const details = useSideBar("details", { usual: 250, min: 200, max: 560 });
   const [dialog, setDialog] = useState<"share" | "waiting" | "backup" | null>(null);
   // Asked to close the window or the project while something isn't shared or saved.
   const [closing, setClosing] = useState<{ what: "window" | "project"; unsaved: boolean } | null>(null);
@@ -137,7 +139,7 @@ export function App() {
   const go = (next: View) => {
     setView(next);
     const beside = next?.kind === "source" && next.memo !== undefined;
-    if (window.innerWidth <= (beside ? 1300 : 1000)) setListOpen(false);
+    if (window.innerWidth <= (beside ? 1300 : 1000)) list.tuck();
   };
 
   // A memo open beside a source stays there until it is closed.
@@ -211,17 +213,10 @@ export function App() {
   }
 
   return (
-    <div className={listOpen ? "app" : "app list-closed"}>
+    <div className={list.open ? "app" : "app list-closed"} style={list.style}>
       {alert}
       <header>
-        <button
-          className="toggle"
-          aria-expanded={listOpen}
-          aria-controls="project-list"
-          onClick={() => setListOpen(!listOpen)}
-        >
-          {listOpen ? "Hide list" : "Show list"}
-        </button>
+        <SideBarToggle side="left" what="list" controls="project-list" open={list.open} onToggle={list.setOpen} />
         <strong className="project-name">{snap.name}</strong>
         <label>
           Work by{" "}
@@ -283,7 +278,7 @@ export function App() {
         )}
       </header>
 
-      <nav aria-label="Project" id="project-list" hidden={!listOpen}>
+      <nav aria-label="Project" id="project-list" hidden={!list.open}>
         <section>
           <div className="section-head">
             <h2>Sources</h2>
@@ -353,6 +348,7 @@ export function App() {
           {snap.memos.length === 0 && <p className="hint">Notes on your thinking, to share or to keep private.</p>}
         </section>
       </nav>
+      {list.open && <Resizer side="left" label="Width of the list" {...list.resizer} />}
 
       <main className={split ? "split" : undefined}>
         {source && (
@@ -385,6 +381,15 @@ export function App() {
                   ))}
                 </select>
               )}
+              {!split && (
+                <SideBarToggle
+                  side="right"
+                  what="details"
+                  controls="passage-details"
+                  open={details.open}
+                  onToggle={details.setOpen}
+                />
+              )}
             </div>
             <Reader
               key={source.id}
@@ -395,6 +400,7 @@ export function App() {
               codings={codings.filter((c) => c.source === source.id)}
               readings={readings.filter((r) => r.source === source.id)}
               run={run}
+              details={details}
               quoteBeside={
                 split
                   ? async (block, focus) => {

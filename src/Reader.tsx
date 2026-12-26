@@ -9,6 +9,7 @@ import { MentionedIn } from "./MentionedIn";
 import { Readings, type Passage } from "./Readings";
 import { toCodePoints, toUtf16 } from "./offsets";
 import { dress, PdfPages, selectedOn, usePdf, type Layer } from "./PdfPages";
+import { Resizer, type SideBar } from "./SideBar";
 import { Dialog } from "./ui";
 
 /** A selection in UTF-16 units, and where to show the code picker. */
@@ -71,6 +72,8 @@ export function Reader(props: {
   codings: Coding[];
   readings: Reading[];
   run: Run;
+  /** The sidebar about a passage. */
+  details: SideBar;
   /** Quote straight into the memo open beside this. */
   quoteBeside?: (block: string, focus: boolean) => Promise<void>;
   onSnap: (snap: Snapshot) => void;
@@ -298,6 +301,14 @@ export function Reader(props: {
     if (next) onSnap(next);
   };
 
+  const openDetails = () => {
+    if (!props.details.open) props.details.setOpen(true);
+  };
+  const leave = () => {
+    setShown([]);
+    setFocus(null);
+  };
+
   /** Read the selection closely: show its readings, and room for a new one. */
   const read = () => {
     if (!picked) return;
@@ -305,6 +316,7 @@ export function Reader(props: {
     setShown(marks.filter((m) => m.start === passage.start && m.end === passage.end).map((m) => m.id));
     setFocus(passage);
     setPicked(null);
+    openDetails();
   };
 
   /** Quote the selection in the memo beside this. */
@@ -346,6 +358,7 @@ export function Reader(props: {
     if (!ids) return;
     setShown(ids);
     setFocus(shortest(marks.filter((m) => ids.includes(m.id))));
+    openDetails();
   };
 
   const chosen = marks.filter((m) => shown.includes(m.id));
@@ -358,8 +371,14 @@ export function Reader(props: {
   );
 
   return (
-    <div className="reader">
-      <article className="paper">
+    <div className={props.details.open ? "reader" : "reader details-closed"} style={props.details.style}>
+      <article
+        className="paper"
+        // Clicking beside a passage leaves it. What was being written about it is kept.
+        onClick={(e) => {
+          if (!(e.target as Element).closest("mark[data-ids], button")) leave();
+        }}
+      >
         <h1>{source.title}</h1>
         <MentionedIn memos={mentionedIn(snap.memos, "source", source.id)} onOpen={props.onOpenMemo} />
         {snap.unsent.includes(source.id) && (
@@ -386,18 +405,14 @@ export function Reader(props: {
           {pdf && <PdfPages pdf={pdf} paint={paint} />}
         </div>
       </article>
-      <aside aria-label="About this passage" className={passage ? "has-details" : undefined}>
+      <aside id="passage-details" aria-label="About this passage" className={passage ? "has-details" : undefined}>
         {!passage ? (
           <p className="hint">
-            Select words to write down a reading, quote them in a memo or code them. Click a marked passage to return to it.
+            Select words to code them, annotate them or quote them in a memo. Click a marked passage to return to it.
           </p>
         ) : (
           <>
-          <button className="close-details" onClick={() => {
-              setShown([]);
-              setFocus(null);
-            }}
-          >
+          <button className="close-details" onClick={leave}>
             Close
           </button>
           <Readings
@@ -447,10 +462,11 @@ export function Reader(props: {
           </>
         )}
       </aside>
+      {props.details.open && <Resizer side="right" label="Width of the details" {...props.details.resizer} />}
       {removing && (
         <Dialog title={`Remove “${source.title}”?`} onClose={() => setRemoving(false)}>
           <p>
-            The PDF, and all coding and readings of it, are deleted from this computer for good.
+            The PDF, and all coding and annotations of it, are deleted from this computer for good.
             Memos that quote it keep the words they quoted, so check those too.
           </p>
           <div className="actions">
@@ -560,23 +576,6 @@ function CodePicker(props: {
             : undefined
       }
     >
-      <div className="picker-actions">
-        <button className="write-reading" onClick={props.onRead}>
-          Write a reading
-        </button>
-        <button
-          className="switch"
-          onClick={() => {
-            if (props.onQuoteHere && !quoting) return props.onQuoteHere();
-            setQuoting(!quoting);
-            setQuery("");
-            setActive(0);
-            if (!props.touch) box.current?.querySelector("input")?.focus();
-          }}
-        >
-          {quoting ? "Code it instead" : props.onQuoteHere ? "Quote beside" : "Quote in a memo…"}
-        </button>
-      </div>
       <input
         id="pick-code"
         autoFocus={!props.touch}
@@ -614,6 +613,23 @@ function CodePicker(props: {
           </li>
         ))}
       </ul>
+      <div className="picker-actions">
+        <button className="write-reading" onClick={props.onRead}>
+          Annotate
+        </button>
+        <button
+          className="switch"
+          onClick={() => {
+            if (props.onQuoteHere && !quoting) return props.onQuoteHere();
+            setQuoting(!quoting);
+            setQuery("");
+            setActive(0);
+            if (!props.touch) box.current?.querySelector("input")?.focus();
+          }}
+        >
+          {quoting ? "Code it instead" : props.onQuoteHere ? "Quote beside" : "Quote in a memo…"}
+        </button>
+      </div>
     </div>
   );
 }

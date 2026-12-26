@@ -35,7 +35,7 @@ export function Readings(props: {
 
   return (
     <section className="readings">
-      <h2>Readings</h2>
+      <h2>Annotations</h2>
       <q>{passage.quote}</q>
       <ol>
         {readings.map((r) => (
@@ -65,18 +65,18 @@ export function Readings(props: {
         <textarea
           id="reading"
           rows={4}
-          aria-label="New reading"
+          aria-label="New annotation"
           placeholder={readings.length ? "Reading it again, what do you see?" : "What does this say to you?"}
           value={text}
           onChange={(e) => edit(e.target.value)}
         />
         <button id="add-reading" className="primary" disabled={busy || !text.trim()}>
-          Add reading
+          Add annotation
         </button>
       </form>
       {removing && (
-        <Dialog title="Remove this reading?" onClose={() => setRemoving(null)}>
-          <p>If your understanding has changed, you can add a new reading and let this one stand.</p>
+        <Dialog title="Remove this annotation?" onClose={() => setRemoving(null)}>
+          <p>If your understanding has changed, you can add a new annotation and let this one stand.</p>
           <div className="actions">
             <button onClick={() => setRemoving(null)}>Keep it</button>
             <button
@@ -87,7 +87,7 @@ export function Readings(props: {
                 if (next) onSnap(next);
               }}
             >
-              Remove reading
+              Remove annotation
             </button>
           </div>
         </Dialog>

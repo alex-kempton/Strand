@@ -131,13 +131,13 @@ impl Teller<'_> {
                 _ => "Removed a code from a passage".into(),
             },
             What::AddReading { source, .. } => {
-                format!("Read a passage in \u{201c}{}\u{201d}", self.source(source))
+                format!("Annotated a passage in \u{201c}{}\u{201d}", self.source(source))
             }
             What::RemoveReading { removes } => match self.all.get(&removes[0]).map(|c| &c.what) {
                 Some(What::AddReading { source, .. }) => {
-                    format!("Removed a reading of a passage in \u{201c}{}\u{201d}", self.source(source))
+                    format!("Removed an annotation of a passage in \u{201c}{}\u{201d}", self.source(source))
                 }
-                _ => "Removed a reading".into(),
+                _ => "Removed an annotation".into(),
             },
             What::Note { text } => format!("Shared with a note: {text}"),
         })

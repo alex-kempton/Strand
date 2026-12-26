@@ -62,7 +62,7 @@ input:not([type="checkbox"], [type="radio"], [type="color"], [type="file"]), sel
 
 /* Workspace */
 .app {
-  display: grid; height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); grid-template: auto 1fr / 270px 1fr;
+  display: grid; height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); grid-template: auto 1fr / min(var(--list-width), 40vw) minmax(0, 1fr);
   grid-template-areas: "head head" "nav main";
 }
 .app > header {
@@ -92,10 +92,19 @@ main { grid-area: main; overflow: hidden; background: var(--paper); border-left:
 
 .plus { font-size: 18px; line-height: 1; min-width: 32px; min-height: 32px; padding: 0; display: grid; place-items: center; }
 
+/* Sidebars */
+.toggle { flex: none; display: grid; place-items: center; padding: 0; width: 34px; min-height: 32px; color: var(--muted); }
+.resizer { position: absolute; z-index: 4; inset: 0 auto 0 -5px; width: 9px; cursor: col-resize; touch-action: none; }
+.resizer.left { grid-area: main; }
+.resizer.right { grid-area: 1 / 2; }
+.resizer::after { content: ""; position: absolute; inset: 0 3px; }
+.resizer:hover::after, .resizer:active::after, .resizer:focus-visible::after { background: #3f8f83; }
+.resizer:focus-visible { outline: none; }
+
 /* A source, a memo, or both side by side */
 .pane { position: relative; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .pane > .reader, .pane > .memo-view { flex: 1; min-height: 0; }
-.pane-head { flex: none; display: flex; justify-content: flex-end; padding: 8px 12px 0; }
+.pane-head { flex: none; display: flex; gap: 8px; justify-content: flex-end; padding: 8px 12px 0; }
 .pane-head select { width: auto; max-width: 220px; }
 main.split { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); }
 .split .pane + .pane { border-left: 1px solid var(--line); }
@@ -137,7 +146,7 @@ article .mentioned { margin: -8px 0 20px; }
 .mentioned button { color: var(--accent); padding: 2px 9px; }
 
 /* Reader */
-.reader { display: grid; grid-template-columns: 1fr 250px; height: 100%; }
+.reader { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) min(var(--details-width), 40vw); height: 100%; }
 article { overflow: auto; padding: 24px 28px 80px; }
 article h1 { font: 600 24px/1.25 var(--read); max-width: 34em; margin-bottom: 20px; }
 /* The pages of a PDF, with their words as invisible text on top */
@@ -192,7 +201,7 @@ aside q { font-family: var(--read); margin: 4px 0 8px; overflow-wrap: anywhere; 
 .picker li { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 5px; cursor: pointer; }
 .picker li[aria-selected="true"] { background: #d5e2dd; }
 
-.picker-actions { display: flex; gap: 6px; margin-bottom: 8px; }
+.picker-actions { display: flex; gap: 6px; margin-top: 8px; }
 .picker-actions button { flex: 1; padding-inline: 6px; }
 aside h2 { margin: 6px 0 8px; }
 .readings { margin-bottom: 20px; }
@@ -276,9 +285,13 @@ button.danger { background: var(--warn); border-color: var(--warn); color: #fff;
   position: fixed; z-index: 9; left: 50%; transform: translateX(-50%);
   bottom: calc(24px + env(safe-area-inset-bottom)); box-shadow: 0 4px 14px rgb(31 42 40 / 0.3);
 }
+@media (min-width: 1001px) {
+  main:not(.split) .details-closed { grid-template-columns: minmax(0, 1fr); }
+  main:not(.split) .details-closed aside { display: none; }
+}
 /* Where there is no room for a third column, details share the space below the text. */
 .split .reader { grid-template: minmax(42%, 1fr) fit-content(58%) / minmax(0, 1fr); }
-.split aside { display: none; }
+.split :is(aside, .resizer) { display: none; }
 .split aside.has-details {
   display: block; min-height: 0; padding-top: 12px;
   background: var(--paper); border-left: 0; border-top: 1px solid #aab5b0;
@@ -287,7 +300,7 @@ button.danger { background: var(--warn); border-color: var(--warn); color: #fff;
 .split .close-details { display: block; margin: 0; float: right; }
 @media (max-width: 1000px) {
   .reader { grid-template: minmax(42%, 1fr) fit-content(58%) / minmax(0, 1fr); }
-  aside { display: none; }
+  aside, .resizer, .toggle.right { display: none; }
   aside.has-details {
     display: block; min-height: 0; padding-top: 12px;
     background: var(--paper); border-left: 0; border-top: 1px solid #aab5b0;

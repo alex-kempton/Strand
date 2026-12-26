@@ -8,15 +8,15 @@ An app for Mac, Linux and iPad for coding qualitative texts together. *Strand is
 - **Write memos** about your thinking. They stay editable, and every version is kept. Type `[[` to link to a code, source or memo, and quote passages without having to code them.
 - **Interpret with the source beside you.** Quotes land where you are writing, and
   lead back to their place in the source.
-- **Return to a passage.** Write down what it says to you, and add a new reading
-  when you see it differently. Earlier readings, and your colleagues', stay beside it.
+- **Return to a passage.** Write down what it says to you, and add a new annotation
+  when you see it differently. Earlier annotations, and your colleagues', stay beside it.
 - **Share** through a folder that OneDrive or Nextcloud keeps up to date. Press
   "Share" when you are ready; colleagues' work arrives by itself. Everyone's coding is
   kept separately. If two people change the same thing, both versions are kept and
   you decide between them whenever you like.
 - **Keep a memo private.** It stays on your computer, and so does its title.
 
-![A source and an interpretation side by side, with earlier readings of a passage](docs/interpreting.png)
+![A source and an interpretation side by side, with earlier annotations of a passage](docs/interpreting.png)
 
 ![Two people's overlapping codes on one interview](docs/5-overlap.png)
 
@@ -34,7 +34,7 @@ Strand contacts no server and has no accounts. It only writes to the folder you 
 **What sharing means**
 
 - **It can't be undone.** Everyone who can open the folder gets the PDFs, coding,
-  readings and shared memos, with who did what and when. Deleting something later
+  annotations and shared memos, with who did what and when. Deleting something later
   hides it, but it stays in the history and in colleagues' copies.
 - **PDFs are shared as they are, with every name in them.** Strand can't take names out, so
   do that before you add a PDF, in the document it was made from. Black boxes drawn over

@@ -746,10 +746,10 @@ impl Project {
         self.check_quote(source, start, end, quote)?;
         let text = hide_memo_titles(plain(text).trim());
         if text.is_empty() {
-            return msg("Please enter a reading.");
+            return msg("Please enter an annotation.");
         }
         if text.len() > MAX_FIELD {
-            return msg("That is too long for a reading. Write it in a memo instead.");
+            return msg("That is too long for an annotation. Write it in a memo instead.");
         }
         self.act(What::AddReading { source, start, end, text })
     }
@@ -758,7 +758,7 @@ impl Project {
     pub fn remove_reading(&mut self, id: Id) -> Result<()> {
         let own = self.state.readings.iter().any(|r| r.id == id && Some(r.coder) == self.me);
         if !own {
-            return msg("You can only remove your own readings.");
+            return msg("You can only remove your own annotations.");
         }
         self.act(What::RemoveReading { removes: vec![id] }).map(drop)
     }
