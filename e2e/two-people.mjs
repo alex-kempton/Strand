@@ -107,6 +107,17 @@ class Person {
     if (clear) await this.call("POST", `/element/${id}/clear`, {});
     await this.call("POST", `/element/${id}/value`, { text });
   }
+  /** Choose from a menu, whose choices can't be seen or clicked while it is closed. */
+  async choose(css, text) {
+    await this.find(css);
+    await this.run(
+      `const menu = document.querySelector(arguments[0]);
+       menu.value = [...menu.options].find((o) => o.textContent.includes(arguments[1])).value;
+       menu.dispatchEvent(new Event("change", { bubbles: true }))`,
+      css,
+      text,
+    );
+  }
   field(label, text) {
     return this.run(
       `const l = [...document.querySelectorAll("label")].find((l) => l.textContent.includes(arguments[0]));
@@ -567,6 +578,93 @@ try {
   await ben.share();
   await carry(ben, ana);
   await ana.find(".readings li:nth-child(3)", "I hear anger here.");
+
+  // Ana writes down what she thinks is going on, starting from a passage.
+  await ana.select("I never felt safe there.");
+  await ana.click(".as-evidence");
+  await ana.find("#add-evidence:disabled");
+  await ana.type("#evidence-statement", "Trust needs time.");
+  await ana.click(".evidence-form label", "supports it");
+  await ana.type("#evidence-why", "It was the first week");
+  await ana.click("#add-evidence:not(:disabled)");
+  await ana.find(".evidence-here li", "Trust needs time.");
+  await ana.find("mark.bears", "I never");
+  await ana.click(".paper h1");
+  // And what doesn't fit it.
+  await ana.select("should not depend on luck");
+  await ana.click(".as-puzzle");
+  await ana.type("#puzzle", "Why luck, if it was time?");
+  await ana.click("#add-puzzle");
+  await ana.find("aside .puzzle.open", "Why luck");
+  await ana.shot("25-passage");
+  await ana.open(".explanations button", "Trust needs time.");
+  await ana.find(".puzzle-list button", "Why luck");
+  await ana.find(".explanation-view .hint", "Nothing challenges this yet");
+  await ana.share();
+  await carry(ana, ben);
+
+  // Ben finds a challenge, by touch, and writes a rival.
+  await ben.click(".close-details");
+  await ben.touchSelect("one nurse who listened");
+  await ben.click(".as-evidence");
+  await ben.click(".evidence-form label", "challenges it");
+  await ben.type("#evidence-why", "It took one person, not time");
+  await ben.shot("26-evidence-narrow");
+  await ben.click("#add-evidence:not(:disabled)");
+  await ben.click(".evidence-here .link", "Trust needs time.");
+  await ben.click("#add-rival");
+  await ben.type("#new-statement", "Trust needs one person who listens.");
+  await ben.click("#add-explanation");
+  await ben.find(".rival h2", "one person who listens");
+  // Both change their view of it, differently.
+  await ben.click(".choices label", "Rejected");
+  await ben.find("#save-explanation:disabled");
+  await ben.type("#status-why", "One nurse was enough");
+  await ben.click("#save-explanation:not(:disabled)");
+  await ben.find("#save-explanation:disabled");
+  await ana.click(".choices label", "Holding for now");
+  await ana.click("#save-explanation:not(:disabled)");
+  await ana.find(".explanations .tag", "holding");
+  await ana.share();
+  await ben.share();
+  await carry(ana, ben);
+  await carry(ben, ana);
+  await ana.find(".explanation-view .challenges", "It took one person, not time");
+  await ana.find(".rival h2", "one person who listens");
+  await ana.shot("27-explanation");
+  await ana.click(".conflict .option", "Rejected: One nurse was enough");
+  await ana.click(".conflict .decide:not(:disabled)");
+  await ana.find(".explanations .rejected", "Trust needs time.");
+  await ana.click("button", "Show its story");
+  await ana.find(".history", "kept Ben's view of it over their own");
+
+  // The puzzle is closed with the rival, and evidence leads back to its place.
+  await ana.click(".puzzle-list button", "Why luck");
+  await ana.find("mark.puzzling[aria-pressed=true]", "should not depend on luck");
+  await ana.click("aside .close-this");
+  await ana.choose("#puzzle-answer", "one person who listens");
+  await ana.click("#close-puzzle:not(:disabled)");
+  await ana.find("aside .puzzle:not(.open)", "Explained by");
+  await ana.find("nav summary", "Closed");
+  await ana.click(".explanations button", "one person who listens");
+  await ana.find(".links button", "Why luck");
+  await ana.click(".rival .challenges .passages button", "one nurse who listened");
+  await ana.find("mark.bears[aria-pressed=true]", "one nurse who listened");
+  // A memo can link to both.
+  await ana.open(".memos button", "What is trust?");
+  await ana.write("\uE007\uE007So [[one person");
+  await ana.find(".cm-tooltip-autocomplete li", "one person who listens");
+  await sleep(200);
+  await ana.press("\uE007");
+  await ana.click(".chip.explanation", "one person who listens");
+  await ana.find(".explanation-view .mentioned", "What is trust?");
+  await ana.shot("28-rival");
+  await ana.share();
+  await carry(ana, ben);
+  // Ben sees that it was settled his way.
+  await ben.find(".explanation-view:not(:has(.conflict)) h3", "Challenges");
+  await ben.find(".explanation-view label", "Why do you reject it?");
+  await ben.shot("29-explanation-narrow");
 
   // Everything is shared, so both see the same project check.
   const checks = [];

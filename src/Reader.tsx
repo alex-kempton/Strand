@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alignPage, isFound, passageOf, runsOn, type Aligned } from "./align";
 import type { Run } from "./App";
-import { api, problem, type Coding, type Memo, type Reading, type Snapshot, type Source } from "./api";
+import { api, problem, type Bearing, type Coding, type Evidence, type Memo, type Puzzle, type Reading, type Snapshot, type Source } from "./api";
 import { flatten, nextColour } from "./CodeTree";
 import { shownVersion } from "./Decisions";
+import { BEARING_COLOURS } from "./explain";
 import { addBlock, mentionedIn, quoteBlock, quotedPassages, type Quoted } from "./links";
 import { MentionedIn } from "./MentionedIn";
+import { PassageThinking, type Adding } from "./PassageThinking";
 import { Readings, type Passage } from "./Readings";
 import { toCodePoints, toUtf16 } from "./offsets";
 import { dress, PdfPages, selectedOn, usePdf, type Layer } from "./PdfPages";
@@ -20,10 +22,11 @@ interface Picked {
   y: number;
 }
 
-/** Something marked in the text: a coding, a reading, or a passage quoted in a memo. */
+/** Something marked in the text. */
 type Mark = { id: string; start: number; end: number } & (
   | { kind: "coding"; coding: Coding }
-  | { kind: "reading" }
+  | { kind: "reading" | "puzzle" }
+  | { kind: "evidence"; bearing: Bearing }
   | { kind: "quoted"; quoted: Quoted }
 );
 
@@ -59,8 +62,8 @@ function selected(body: HTMLElement | null, text: string, sheets: Map<number, Sh
   const box = range.getBoundingClientRect();
   return {
     ...passage,
-    x: Math.max(8, Math.min(box.left, window.innerWidth - 300)),
-    y: Math.max(8, Math.min(box.bottom + 6, window.innerHeight - 320)),
+    x: Math.max(8, Math.min(box.left, window.innerWidth - 312)),
+    y: Math.max(8, Math.min(box.bottom + 6, window.innerHeight - 360)),
   };
 }
 
@@ -71,6 +74,8 @@ export function Reader(props: {
   snap: Snapshot;
   codings: Coding[];
   readings: Reading[];
+  evidence: Evidence[];
+  puzzles: Puzzle[];
   run: Run;
   /** The sidebar about a passage. */
   details: SideBar;
@@ -78,14 +83,16 @@ export function Reader(props: {
   quoteBeside?: (block: string, focus: boolean) => Promise<void>;
   onSnap: (snap: Snapshot) => void;
   onOpenMemo: (id: string) => void;
+  onOpenExplanation: (id: string) => void;
 }) {
-  const { source, snap, codings, readings, run, onSnap } = props;
+  const { source, snap, codings, readings, evidence, puzzles, run, onSnap } = props;
   const [text, setText] = useState<string | null>(null);
   const [damaged, setDamaged] = useState<string | null>(null);
   const [picked, setPicked] = useState<Picked | null>(null);
   const [shown, setShown] = useState<string[]>([]);
   // The passage being read closely, which may not be marked yet.
   const [focus, setFocus] = useState<{ start: number; end: number } | null>(null);
+  const [adding, setAdding] = useState<Adding>(null);
   const [removing, setRemoving] = useState(false);
   const [quotedIn, setQuotedIn] = useState<Memo | null>(null);
   // Selected by touch, waiting for the "Code this" button.
@@ -114,6 +121,8 @@ export function Reader(props: {
     () => [
       ...codings.map((c) => ({ kind: "coding" as const, id: c.id, start: c.start, end: c.end, coding: c })),
       ...readings.map((r) => ({ kind: "reading" as const, id: r.id, start: r.start, end: r.end })),
+      ...evidence.map((e) => ({ kind: "evidence" as const, id: e.id, start: e.start, end: e.end, bearing: e.bearing })),
+      ...puzzles.map((p) => ({ kind: "puzzle" as const, id: p.id, start: p.start, end: p.end })),
       ...quotedPassages(snap.memos, source).map((q) => ({
         kind: "quoted" as const,
         id: `${q.memo.id}:${q.start}-${q.end}`,
@@ -122,7 +131,7 @@ export function Reader(props: {
         quoted: q,
       })),
     ],
-    [codings, readings, snap.memos, source],
+    [codings, readings, evidence, puzzles, snap.memos, source],
   );
 
   const { spans, starts, focused } = useMemo(() => {
@@ -187,10 +196,14 @@ export function Reader(props: {
         return {
           here,
           lines: [...new Set(coded.map((c) => colours.get(c.code) ?? "#888888"))],
+          // Along the top, because codes are along the bottom.
+          tops: [...new Set(here.flatMap((m) => (m.kind === "evidence" ? [BEARING_COLOURS[m.bearing]] : [])))],
           names: [
             items.includes("pending") && "pending",
             has("quoted") && "quoted",
             has("reading") && "read",
+            has("evidence") && "bears",
+            has("puzzle") && "puzzling",
             items.includes("focus") && "focus",
           ].filter((n) => n !== false),
         };
@@ -203,13 +216,14 @@ export function Reader(props: {
           return [at, ...lines, ...names, ...here.map((m) => m.id)].join(" ");
         },
         ({ at, items }, first) => {
-          const { here, lines, names } = describe(items);
+          const { here, lines, tops, names } = describe(items);
           const mark = document.createElement("mark");
           mark.className = names.join(" ");
-          if (lines.length) {
-            mark.style.background = `color-mix(in srgb, ${lines[0]} 24%, transparent)`;
-            mark.style.boxShadow = lines.map((c, i) => `inset 0 -${(i + 1) * 2}px ${c}`).join(", ");
-          }
+          if (lines.length) mark.style.background = `color-mix(in srgb, ${lines[0]} 24%, transparent)`;
+          mark.style.boxShadow = [
+            ...lines.map((c, i) => `inset 0 -${(i + 1) * 2}px ${c}`),
+            ...tops.map((c, i) => `inset 0 ${(i + 1) * 2}px ${c}`),
+          ].join(", ");
           if (first && focused?.start === at && focus) mark.dataset.focus = String(focus.start);
           if (here.length) {
             const begins = first && here.find((m) => toCodePoints(text, at) === m.start);
@@ -307,11 +321,13 @@ export function Reader(props: {
   const leave = () => {
     setShown([]);
     setFocus(null);
+    setAdding(null);
   };
 
-  /** Read the selection closely: show its readings, and room for a new one. */
-  const read = () => {
+  /** Read the selection closely: show what is known about it, and room to add to that. */
+  const read = (then: Adding = null) => {
     if (!picked) return;
+    setAdding(then);
     const passage = { start: toCodePoints(text, picked.start), end: toCodePoints(text, picked.end) };
     setShown(marks.filter((m) => m.start === passage.start && m.end === passage.end).map((m) => m.id));
     setFocus(passage);
@@ -357,6 +373,7 @@ export function Reader(props: {
     const ids = (target as Element).closest<HTMLElement>("mark[data-ids]")?.dataset.ids?.split(" ");
     if (!ids) return;
     setShown(ids);
+    setAdding(null);
     setFocus(shortest(marks.filter((m) => ids.includes(m.id))));
     openDetails();
   };
@@ -366,9 +383,8 @@ export function Reader(props: {
   const quotes = chosen.flatMap((m) => (m.kind === "quoted" ? [m.quoted] : []));
   const passage: Passage | null =
     focus && focused ? { ...focus, quote: text.slice(focused.start, focused.end) } : null;
-  const ofPassage = readings.filter(
-    (r) => shown.includes(r.id) || (r.start === focus?.start && r.end === focus.end),
-  );
+  const isHere = (r: { id: string; start: number; end: number }) =>
+    shown.includes(r.id) || (r.start === focus?.start && r.end === focus.end);
 
   return (
     <div className={props.details.open ? "reader" : "reader details-closed"} style={props.details.style}>
@@ -408,7 +424,8 @@ export function Reader(props: {
       <aside id="passage-details" aria-label="About this passage" className={passage ? "has-details" : undefined}>
         {!passage ? (
           <p className="hint">
-            Select words to code them, annotate them or quote them in a memo. Click a marked passage to return to it.
+            Select words to code, annotate or quote them, to use them as evidence, or to note that they puzzle you.
+            Click a marked passage to return to it.
           </p>
         ) : (
           <>
@@ -419,10 +436,25 @@ export function Reader(props: {
             key={`${passage.start}-${passage.end}`}
             source={source.id}
             passage={passage}
-            readings={ofPassage}
+            readings={readings.filter(isHere)}
+            only={adding !== null}
             snap={snap}
             run={run}
             onSnap={onSnap}
+          />
+          <PassageThinking
+            key={`${passage.start}-${passage.end} thinking`}
+            source={source.id}
+            passage={passage}
+            evidence={evidence.filter(isHere)}
+            puzzles={puzzles.filter(isHere)}
+            adding={adding}
+            onAdding={setAdding}
+            snap={snap}
+            run={run}
+            onSnap={onSnap}
+            onOpenExplanation={props.onOpenExplanation}
+            onOpenMemo={props.onOpenMemo}
           />
           {details.length > 0 && <h2>Codes</h2>}
           <ul>
@@ -466,7 +498,7 @@ export function Reader(props: {
       {removing && (
         <Dialog title={`Remove “${source.title}”?`} onClose={() => setRemoving(false)}>
           <p>
-            The PDF, and all coding and annotations of it, are deleted from this computer for good.
+            The PDF, and all coding, annotations, evidence and puzzles in it, are deleted from this computer for good.
             Memos that quote it keep the words they quoted, so check those too.
           </p>
           <div className="actions">
@@ -528,7 +560,7 @@ function CodePicker(props: {
   onQuote: (memo: Memo | { create: string }) => void;
   /** Quote in the memo that is open beside, without asking which. */
   onQuoteHere?: () => void;
-  onRead: () => void;
+  onRead: (then?: Adding) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -614,7 +646,7 @@ function CodePicker(props: {
         ))}
       </ul>
       <div className="picker-actions">
-        <button className="write-reading" onClick={props.onRead}>
+        <button className="write-reading" onClick={() => props.onRead()}>
           Annotate
         </button>
         <button
@@ -628,6 +660,12 @@ function CodePicker(props: {
           }}
         >
           {quoting ? "Code it instead" : props.onQuoteHere ? "Quote beside" : "Quote in a memo…"}
+        </button>
+        <button className="as-evidence" onClick={() => props.onRead("evidence")}>
+          Use as evidence…
+        </button>
+        <button className="as-puzzle" onClick={() => props.onRead("puzzle")}>
+          This puzzles me…
         </button>
       </div>
     </div>

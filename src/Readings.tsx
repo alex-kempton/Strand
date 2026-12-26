@@ -19,6 +19,8 @@ export function Readings(props: {
   source: string;
   passage: Passage;
   readings: Reading[];
+  /** Leave out the room for a new one. */
+  only: boolean;
   snap: Snapshot;
   run: Run;
   onSnap: (snap: Snapshot) => void;
@@ -48,7 +50,7 @@ export function Readings(props: {
           </li>
         ))}
       </ol>
-      <form
+      {!props.only && <form
         onSubmit={async (e) => {
           e.preventDefault();
           if (busy) return;
@@ -73,7 +75,7 @@ export function Readings(props: {
         <button id="add-reading" className="primary" disabled={busy || !text.trim()}>
           Add annotation
         </button>
-      </form>
+      </form>}
       {removing && (
         <Dialog title="Remove this annotation?" onClose={() => setRemoving(null)}>
           <p>If your understanding has changed, you can add a new annotation and let this one stand.</p>

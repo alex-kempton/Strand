@@ -32,7 +32,7 @@ test("a quote is added as a block with a link back", () => {
 });
 
 test("links to missing things, or outside the text, are recognised", () => {
-  const names = { codes: [], sources: [source], memos: [] };
+  const names = { codes: [], sources: [source], memos: [], explanations: [], puzzles: [] };
   expect(describeTarget({ kind: "code", id: A }, names)).toBeNull();
   expect(describeTarget({ kind: "passage", id: A, start: 90, end: 101 }, names)).toBeNull();
   expect(describeTarget({ kind: "passage", id: A, start: 3, end: 5 }, names)?.label).toBe("Interview [1], p. 1");

@@ -5,6 +5,7 @@ import { BackupDialog } from "./BackupDialog";
 import { CodeTree } from "./CodeTree";
 import { CodeView } from "./CodeView";
 import { Waiting, waiting } from "./Decisions";
+import { ExplanationView, NewExplanation } from "./ExplanationView";
 import { Importer } from "./Importer";
 import type { Target } from "./links";
 import type { Insert } from "./MemoEditor";
@@ -12,6 +13,7 @@ import { MemoView } from "./MemoView";
 import { Reader } from "./Reader";
 import { ShareDialog } from "./ShareDialog";
 import { Resizer, SideBarToggle, useSideBar } from "./SideBar";
+import { ThinkingLists } from "./ThinkingLists";
 import { changes, Dialog, when } from "./ui";
 import { Join, Welcome } from "./Welcome";
 
@@ -20,6 +22,8 @@ export type View =
   | { kind: "source"; id: string; at?: number; visit?: number; memo?: string }
   | { kind: "code"; id: string }
   | { kind: "memo"; id: string }
+  // Without an ID, a new one.
+  | { kind: "explanation"; id?: string }
   | { kind: "import"; file: File }
   | null;
 
@@ -146,6 +150,12 @@ export function App() {
   const beside = view?.kind === "source" ? view.memo : undefined;
   const openSource = (id: string, at?: number, memo = beside) =>
     go({ kind: "source", id, at, visit: Date.now(), memo });
+  const openExplanation = (id: string) => go({ kind: "explanation", id });
+  /** Show someone's passage, also if only someone else's work was being shown. */
+  const openPassage = (source: string, at: number, by: string, memo = beside) => {
+    if (coder && coder !== by) setCoder("");
+    openSource(source, at, memo);
+  };
   const openMemo = (id: string) =>
     go(view?.kind === "source" && view.memo ? { ...view, memo: id } : { kind: "memo", id });
   const openBeside = (id: string) =>
@@ -155,7 +165,11 @@ export function App() {
     if (target.kind === "passage") openSource(target.id, target.start, from);
     else if (target.kind === "source") openSource(target.id, undefined, from);
     else if (target.kind === "memo") openMemo(target.id);
-    else go({ kind: "code", id: target.id });
+    else if (target.kind === "explanation") openExplanation(target.id);
+    else if (target.kind === "puzzle") {
+      const puzzle = snap?.puzzles.find((p) => p.id === target.id);
+      if (puzzle) openPassage(puzzle.source, puzzle.start, puzzle.coder, from);
+    } else go({ kind: "code", id: target.id });
   };
   const addMemo = async (open: (id: string) => void) => {
     const added = await run(async () => {
@@ -189,11 +203,15 @@ export function App() {
   // Ignore a view whose item has gone (for example because a colleague deleted it).
   const source = view?.kind === "source" && snap.sources.find((s) => s.id === view.id);
   const code = view?.kind === "code" && snap.codes.find((c) => c.id === view.id);
+  const explanation = view?.kind === "explanation" && snap.explanations.find((e) => e.id === view.id);
+  const writing = view?.kind === "explanation" && view.id === undefined;
   const memoId = view?.kind === "memo" ? view.id : beside;
   const memo = memoId !== undefined && snap.memos.find((m) => m.id === memoId);
   const split = Boolean(source && memo);
   const codings = coder ? snap.codings.filter((c) => c.coder === coder) : snap.codings;
   const readings = coder ? snap.readings.filter((r) => r.coder === coder) : snap.readings;
+  const evidence = coder ? snap.evidence.filter((e) => e.coder === coder) : snap.evidence;
+  const puzzles = coder ? snap.puzzles.filter((p) => p.coder === coder) : snap.puzzles;
 
   if (view?.kind === "import") {
     return (
@@ -320,6 +338,13 @@ export function App() {
           onSnap={setSnap}
           onOpen={(id) => go({ kind: "code", id })}
         />
+        <ThinkingLists
+          snap={snap}
+          current={explanation ? explanation.id : null}
+          onAdd={() => go({ kind: "explanation" })}
+          onOpen={openExplanation}
+          onOpenPuzzle={(p) => openPassage(p.source, p.start, p.coder)}
+        />
         <section>
           <div className="section-head">
             <h2>Memos</h2>
@@ -399,6 +424,8 @@ export function App() {
               snap={snap}
               codings={codings.filter((c) => c.source === source.id)}
               readings={readings.filter((r) => r.source === source.id)}
+              evidence={evidence.filter((e) => e.source === source.id)}
+              puzzles={puzzles.filter((p) => p.source === source.id)}
               run={run}
               details={details}
               quoteBeside={
@@ -411,6 +438,7 @@ export function App() {
               }
               onSnap={setSnap}
               onOpenMemo={openBeside}
+              onOpenExplanation={openExplanation}
             />
           </div>
         )}
@@ -426,6 +454,32 @@ export function App() {
             onOpen={(id, at) => openSource(id, at)}
             onOpenMemo={openMemo}
           />
+        )}
+        {explanation && (
+          <ExplanationView
+            key={explanation.id}
+            explanation={explanation}
+            snap={snap}
+            run={run}
+            onSnap={setSnap}
+            onDeleted={() => setView(null)}
+            onOpen={openExplanation}
+            onOpenPassage={openPassage}
+            onOpenMemo={openMemo}
+          />
+        )}
+        {writing && (
+          <div className="code-view">
+            <NewExplanation
+              snap={snap}
+              run={run}
+              onCancel={() => setView(null)}
+              onAdded={(id, next) => {
+                setSnap(next);
+                openExplanation(id);
+              }}
+            />
+          </div>
         )}
         {memo && (
           <div className="pane" key="memo">
@@ -452,7 +506,7 @@ export function App() {
             />
           </div>
         )}
-        {!source && !code && !memo && (
+        {!source && !code && !memo && !explanation && !writing && (
           <p className="empty">Choose a source to read, a code to see what it gathers, or a memo to write in.</p>
         )}
       </main>
@@ -472,6 +526,10 @@ export function App() {
           onOpenMemo={(id) => {
             setDialog(null);
             openMemo(id);
+          }}
+          onOpenExplanation={(id) => {
+            setDialog(null);
+            openExplanation(id);
           }}
           onClose={() => setDialog(null)}
         />

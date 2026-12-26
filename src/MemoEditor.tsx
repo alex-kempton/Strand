@@ -11,7 +11,8 @@ import {
   type DecorationSet,
 } from "@codemirror/view";
 import { useEffect, useRef, type RefObject } from "react";
-import { describe, findLinks, insertBlock, writeLink, type Link, type Names, type Target } from "./links";
+import { heading } from "./explain";
+import { describe, findLinks, insertBlock, writeLink, type Link, type Named, type Names, type Target } from "./links";
 
 type Open = (target: Target) => void;
 
@@ -118,11 +119,11 @@ function links(names: Names, open: { current: Open }): Extension {
   return [plugin, autocompletion({ override: [(c) => suggest(c, names)], icons: false })];
 }
 
-/** Offer codes, sources and memos after `[[`. */
+/** Offer everything with a name after `[[`. */
 function suggest(context: CompletionContext, names: Names): CompletionResult | null {
   const typed = context.matchBefore(/\[\[[^[\]\n]*/);
   if (!typed) return null;
-  const option = (kind: "code" | "source" | "memo", id: string, label: string) => ({
+  const option = (kind: Named, id: string, label: string) => ({
     label,
     detail: kind,
     apply: (view: EditorView, _: unknown, from: number, to: number) => {
@@ -137,6 +138,8 @@ function suggest(context: CompletionContext, names: Names): CompletionResult | n
       ...names.codes.map((c) => option("code", c.id, c.name)),
       ...names.sources.map((s) => option("source", s.id, s.title)),
       ...names.memos.map((m) => option("memo", m.id, m.title)),
+      ...names.explanations.map((e) => option("explanation", e.id, heading(e.statement))),
+      ...names.puzzles.map((p) => option("puzzle", p.id, heading(p.text))),
     ],
   };
 }
@@ -228,12 +231,12 @@ export function MemoEditor(props: {
     editor.dispatch({ changes: { from, to: old.length - end, insert: text.slice(from, text.length - end) } });
   }, [props.text]);
 
-  const { codes, sources, memos } = props.names;
+  const { codes, sources, memos, explanations, puzzles } = props.names;
   useEffect(() => {
     view.current!.dispatch({
-      effects: linking.current.reconfigure(links({ codes, sources, memos }, open)),
+      effects: linking.current.reconfigure(links({ codes, sources, memos, explanations, puzzles }, open)),
     });
-  }, [codes, sources, memos]);
+  }, [codes, sources, memos, explanations, puzzles]);
 
   return (
     <>
@@ -249,7 +252,7 @@ export function MemoEditor(props: {
           startCompletion(editor);
         }}
       >
-        Link to a code, source or memo
+        Link to something in the project
       </button>
     </>
   );

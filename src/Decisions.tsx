@@ -11,6 +11,7 @@ import {
   type Version,
   problem,
 } from "./api";
+import { heading, readStatus, standing, STATUSES } from "./explain";
 import { Dialog, when } from "./ui";
 
 const FIELDS: Record<Field, string> = {
@@ -20,6 +21,9 @@ const FIELDS: Record<Field, string> = {
   parent: "place in the tree",
   title: "title",
   text: "text",
+  statement: "wording",
+  status: "how you see it",
+  answer: "whether it is closed",
 };
 
 const names = (snap: Snapshot, ids: string[]) =>
@@ -68,12 +72,21 @@ export function DecisionCard(props: {
     if (d.field === "colour") {
       return <span className="swatch" style={{ background: value ?? "" }} title={value ?? ""} />;
     }
+    if (d.field === "status") {
+      const { status, why } = readStatus(value ?? "");
+      return why ? `${STATUSES[status]}: ${why}` : STATUSES[status];
+    }
+    if (d.field === "answer") {
+      const { by, why } = standing(value, snap.explanations);
+      if (by) return `Explained by “${heading(by.statement)}”`;
+      return why ? `Closed: ${why}` : "Open";
+    }
     return value || <em>Empty</em>;
   };
   return (
     <fieldset className="conflict">
       <legend>
-        {d.subject}: {FIELDS[d.field]}
+        {["statement", "status", "answer"].includes(d.field) ? `“${d.subject}”` : d.subject}: {FIELDS[d.field]}
       </legend>
       {d.versions.map((v) => (
         <label key={v.ids[0]} className="option">
@@ -114,7 +127,7 @@ export function DecisionCard(props: {
 /** Something a colleague deleted, which others still use or changed. */
 export function KeptCard(props: {
   id: string;
-  what: "code" | "memo";
+  what: "code" | "memo" | "explanation";
   kept: KeptDespite;
   snap: Snapshot;
   run: Run;
@@ -143,7 +156,7 @@ export function KeptCard(props: {
 
 /** How many things wait for someone to look at them. */
 export const waiting = (snap: Snapshot) =>
-  snap.decisions.length + snap.notices.length + [...snap.codes, ...snap.memos].filter((x) => x.kept).length;
+  snap.decisions.length + snap.notices.length + [...snap.codes, ...snap.memos, ...snap.explanations].filter((x) => x.kept).length;
 
 /** Everything that waits, in one place. Nothing here is urgent. */
 export function Waiting(props: {
@@ -151,6 +164,7 @@ export function Waiting(props: {
   onSnap: (snap: Snapshot) => void;
   onOpenCode: (id: string) => void;
   onOpenMemo: (id: string) => void;
+  onOpenExplanation: (id: string) => void;
   onClose: () => void;
 }) {
   const { snap } = props;
@@ -185,6 +199,12 @@ export function Waiting(props: {
           <li key={m.id} className="row">
             <span>The memo “{m.title}” was deleted, but is still here.</span>
             <button onClick={() => props.onOpenMemo(m.id)}>Look</button>
+          </li>
+        ))}
+        {snap.explanations.filter((e) => e.kept).map((e) => (
+          <li key={e.id} className="row">
+            <span>The explanation “{heading(e.statement)}” was deleted, but is still here.</span>
+            <button onClick={() => props.onOpenExplanation(e.id)}>Look</button>
           </li>
         ))}
         {snap.notices.map((n) => (

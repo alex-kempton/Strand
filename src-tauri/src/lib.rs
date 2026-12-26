@@ -301,7 +301,7 @@ fn delete_code(app: Shared, id: Id) -> Reply<Snapshot> {
     Ok(lock(&app).change(|p| p.delete_code(id))?.1)
 }
 
-/// Keep a code or memo that a colleague deleted.
+/// Keep a code, memo or explanation that a colleague deleted.
 #[tauri::command(async)]
 fn keep(app: Shared, id: Id) -> Reply<Snapshot> {
     Ok(lock(&app).change(|p| p.keep(id))?.1)
@@ -337,6 +337,79 @@ fn add_reading(
 #[tauri::command(async)]
 fn remove_reading(app: Shared, id: Id) -> Reply<Snapshot> {
     Ok(lock(&app).change(|p| p.remove_reading(id))?.1)
+}
+
+#[tauri::command(async)]
+fn add_explanation(app: Shared, statement: String, rival_of: Option<Id>) -> Reply<(Id, Snapshot)> {
+    lock(&app).change(|p| p.add_explanation(&statement, rival_of))
+}
+
+#[tauri::command(async)]
+fn update_explanation(
+    app: Shared,
+    id: Id,
+    edit: ExplanationEdit,
+    before: ExplanationEdit,
+    heads: Heads,
+) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.update_explanation(id, edit, &before, &heads))?.1)
+}
+
+#[tauri::command(async)]
+fn delete_explanation(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.delete_explanation(id))?.1)
+}
+
+#[tauri::command(async)]
+fn add_rival(app: Shared, one: Id, other: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.add_rival(one, other))?.1)
+}
+
+#[tauri::command(async)]
+fn remove_rival(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.remove_rival(id))?.1)
+}
+
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+fn add_evidence(
+    app: Shared,
+    explanation: Id,
+    source: Id,
+    start: usize,
+    end: usize,
+    quote: String,
+    bearing: Bearing,
+    why: String,
+) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.add_evidence(explanation, source, start, end, &quote, bearing, &why))?.1)
+}
+
+#[tauri::command(async)]
+fn remove_evidence(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.remove_evidence(id))?.1)
+}
+
+#[tauri::command(async)]
+fn add_puzzle(
+    app: Shared,
+    source: Id,
+    start: usize,
+    end: usize,
+    quote: String,
+    text: String,
+) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.add_puzzle(source, start, end, &quote, &text))?.1)
+}
+
+#[tauri::command(async)]
+fn answer_puzzle(app: Shared, id: Id, answer: Option<String>, heads: Heads) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.answer_puzzle(id, answer.as_deref(), &heads))?.1)
+}
+
+#[tauri::command(async)]
+fn remove_puzzle(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.remove_puzzle(id))?.1)
 }
 
 #[tauri::command(async)]
@@ -463,6 +536,16 @@ pub fn run() {
             remove_coding,
             add_reading,
             remove_reading,
+            add_explanation,
+            update_explanation,
+            delete_explanation,
+            add_rival,
+            remove_rival,
+            add_evidence,
+            remove_evidence,
+            add_puzzle,
+            answer_puzzle,
+            remove_puzzle,
             add_memo,
             update_memo,
             set_private,

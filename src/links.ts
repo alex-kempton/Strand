@@ -3,12 +3,16 @@
 // memos never hold a title, because the memo may be private:
 //   [Trust](strand:code/<id>)
 //   [memo](strand:memo/<id>)
+//   [Trust needs time](strand:explanation/<id>), and the same for puzzles
 //   [Interview 1, p. 2](strand:passage/<source>/<start>-<end>)
 
 import type { Memo, Snapshot, Source } from "./api";
+import { heading } from "./explain";
 
+/** Everything with a name that a memo can link to. */
+export type Named = "code" | "source" | "memo" | "explanation" | "puzzle";
 export type Target =
-  | { kind: "code" | "source" | "memo"; id: string }
+  | { kind: Named; id: string }
   | { kind: "passage"; id: string; start: number; end: number };
 
 export interface Link {
@@ -21,7 +25,7 @@ export interface Link {
 
 const ID = "[0-9a-f]{64}";
 const LINK = new RegExp(
-  `\\[([^\\[\\]\\n]*)\\]\\(strand:(?:(code|source|memo)/(${ID})|passage/(${ID})/(\\d{1,9})-(\\d{1,9}))\\)`,
+  `\\[([^\\[\\]\\n]*)\\]\\(strand:(?:(code|source|memo|explanation|puzzle)/(${ID})|passage/(${ID})/(\\d{1,9})-(\\d{1,9}))\\)`,
   "g",
 );
 
@@ -31,7 +35,7 @@ export function findLinks(text: string): Link[] {
     to: m.index + m[0].length,
     label: m[1]!,
     target: m[2]
-      ? { kind: m[2] as "code" | "source" | "memo", id: m[3]! }
+      ? { kind: m[2] as Named, id: m[3]! }
       : { kind: "passage", id: m[4]!, start: Number(m[5]), end: Number(m[6]) },
   }));
 }
@@ -100,7 +104,7 @@ export function insertBlock(text: string, at: number, block: string) {
   return { from, insert, cursor: from + lead.length + block.length + 2 };
 }
 
-export type Names = Pick<Snapshot, "codes" | "sources" | "memos">;
+export type Names = Pick<Snapshot, "codes" | "sources" | "memos" | "explanations" | "puzzles">;
 
 /** What a link points at now, or `null` if it isn't here. */
 export function describe(target: Target, names: Names): { label: string; colour?: string } | null {
@@ -112,6 +116,14 @@ export function describe(target: Target, names: Names): { label: string; colour?
     case "memo": {
       const memo = names.memos.find((m) => m.id === target.id);
       return memo ? { label: memo.title } : null;
+    }
+    case "explanation": {
+      const explanation = names.explanations.find((e) => e.id === target.id);
+      return explanation ? { label: heading(explanation.statement) } : null;
+    }
+    case "puzzle": {
+      const puzzle = names.puzzles.find((p) => p.id === target.id);
+      return puzzle ? { label: heading(puzzle.text) } : null;
     }
     case "source": {
       const source = names.sources.find((s) => s.id === target.id);
@@ -126,7 +138,7 @@ export function describe(target: Target, names: Names): { label: string; colour?
 }
 
 /** Memos that link to something. Quoting a passage mentions its source too. */
-export function mentionedIn(memos: Memo[], kind: "code" | "source" | "memo", id: string): Memo[] {
+export function mentionedIn(memos: Memo[], kind: Named, id: string): Memo[] {
   return memos.filter((memo) =>
     findLinks(memo.text).some(
       ({ target: t }) => t.id === id && (t.kind === kind || (kind === "source" && t.kind === "passage")),
