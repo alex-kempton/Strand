@@ -5,11 +5,15 @@ An app for Mac, Linux and iPad for coding qualitative texts together. *Strand is
 - **Add PDFs**, and read, code and quote right on their pages. Colleagues get exactly the
   same file. Save field notes and other texts as PDF first.
 - **Code** passages, and see everything gathered under a code.
-- **Write memos** about your thinking. They stay editable, and every version is kept. Type `[[` to link to a code, source or memo, and quote passages without having to code them.
+- **Write memos** about your thinking. They stay editable, and every version is kept. Type `[[` to link to anything in the project, and quote passages without having to code them.
 - **Interpret with the source beside you.** Quotes land where you are writing, and
   lead back to their place in the source.
 - **Return to a passage.** Write down what it says to you, and add a new annotation
   when you see it differently. Earlier annotations, and your colleagues', stay beside it.
+- **Test your explanations.** Write down what you think is going on, and gather passages that
+  support it, challenge it, or that you're unsure about. Set a rival beside it, or
+  reject it and say why. Every earlier version stays.
+- **Keep track of puzzles**: passages that don't fit. Each stays open until something accounts for it.
 - **Share** through a folder that OneDrive or Nextcloud keeps up to date. Press
   "Share" when you are ready; colleagues' work arrives by itself. Everyone's coding is
   kept separately. If two people change the same thing, both versions are kept and
@@ -34,7 +38,7 @@ Strand contacts no server and has no accounts. It only writes to the folder you 
 **What sharing means**
 
 - **It can't be undone.** Everyone who can open the folder gets the PDFs, coding,
-  annotations and shared memos, with who did what and when. Deleting something later
+  annotations, explanations, puzzles and shared memos, with who did what and when. Deleting something later
   hides it, but it stays in the history and in colleagues' copies.
 - **PDFs are shared as they are, with every name in them.** Strand can't take names out, so
   do that before you add a PDF, in the document it was made from. Black boxes drawn over
@@ -91,6 +95,9 @@ Backups appear in the Files app under *On My iPad*, *Strand*. Projects are inclu
 the iPad's backups, such as iCloud Backup, unless you turn that off for Strand in Settings.
 
 ## Projects from an earlier version
+
+If you share a project, everyone should update. Without this version, colleagues don't see
+explanations, evidence and puzzles, and can't newly join a project that has them.
 
 Before every source was a PDF, projects were stored differently. This version can't open
 those and never changes them. To keep working on one, use Strand from commit `6f8ab0c`, or

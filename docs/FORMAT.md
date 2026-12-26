@@ -1,4 +1,4 @@
-# Project format, version 3
+# Project format, version 4
 
 **In short.** Everything people do is recorded as a small *change* that never
 alters afterwards. Each computer keeps all the changes it knows in a private
@@ -6,7 +6,8 @@ database and works out the project from them. "Share" writes your new changes as
 one new file in a folder that OneDrive or Nextcloud copies to your colleagues.
 Nobody ever writes to a file someone else wrote, or twice to the same file.
 
-In version 3 every source is a PDF, which is shared and read as it is. In version 2 a
+Version 4 added explanations, evidence and puzzles. Everything else is as in version 3, and
+[both are understood](#versions-3-and-4). Since version 3 every source is a PDF, which is shared and read as it is. In version 2 a
 source was a text, and its PDF was never shared (this file in commit `6f8ab0c`). Version 1
 was a git repository (commit `9f1cf26`).
 
@@ -68,6 +69,15 @@ PDF and of its text, and neither can be swapped.
 | `add-reading` | `source`, `start`, `end`, `text` |
 | `remove-coding`, `remove-reading` | `removes`: only one's own |
 | `note` | `text`: the optional note given when sharing |
+| **Since version 4** | |
+| `add-explanation` | `statement` |
+| `edit-explanation` | `explanation`, `set` (`statement`, `status` or both), `replaces` |
+| `delete-explanation` | `explanation`, `replaces` |
+| `add-rival` | `explanations`: two different ones, lowest ID first |
+| `add-evidence` | `explanation`, `source`, `start`, `end`, `bearing`, `why` (may be empty) |
+| `add-puzzle` | `source`, `start`, `end`, `text` |
+| `edit-puzzle` | `puzzle`, `set` (`answer`), `replaces` |
+| `remove-rival`, `remove-evidence`, `remove-puzzle` | `removes`: only one's own |
 
 For a source, `pdf` is the SHA-256 of the PDF and `sha256` that of its text. `length` is how
 long the text is, `pages` where each page starts in it, and `extractor` what read it.
@@ -75,6 +85,22 @@ long the text is, `pages` where each page starts in it, and `extractor` what rea
 `start` and `end` count **Unicode code points**, and `end` is exclusive, as before.
 The quoted words aren't repeated, so a participant's words are only in the PDF, its text and
 in whatever people write themselves.
+
+### Explanations and puzzles
+
+An explanation is what someone thinks is going on. Its `status` is one text: `considering`,
+`holding` or `rejected`, and on the lines below it why. A rejection always has a reason. A new
+explanation is `considering`. There is no "proven".
+
+Evidence is a passage whose `bearing` on an explanation is `supports`, `challenges` or `unsure`.
+Its maker is the only one who can remove it, so a challenge can't quietly disappear.
+
+A puzzle is a passage that doesn't fit, with a line about why. Its `answer` is `null` while it is
+open. It is closed by `strand:explanation/<id>`, or by a text that says why it no longer
+puzzles. A puzzle is shown as open again while the explanation that closed it is rejected.
+That is only a matter of what is shown.
+
+Strand keeps no scores and counts nothing here, because one passage can outweigh many.
 
 **A change depends on every change it mentions.** Until all of those are here it
 is *held*: kept, but not used. Links inside a memo's text don't count.
@@ -89,7 +115,7 @@ anything, so a wrong clock can't lose work.
 The project is calculated from all usable changes. Nothing else goes in: not the
 order of arrival, not the clock, not whose computer it is.
 
-Each field of a code or memo has one or more **current versions**: those that no
+Each field of a code, memo, explanation or puzzle has one or more **current versions**: those that no
 other change replaces. An edit lists the versions its author was looking at.
 
 - One current version, or several that say the same: that is the value.
@@ -109,6 +135,8 @@ are the current versions, and both are shown. If they decide the same, it's sett
 | Both edited the same paragraph of a memo | Decision waiting; keeping both is one of the choices |
 | Deleted by one, changed by the other | Kept |
 | Code deleted by one, used or given sub-codes by the other | Kept for as long as that is so |
+| Explanation deleted by one, given evidence or used to close a puzzle by the other | Kept for as long as that is so |
+| Explanation or puzzle changed differently by both | Decision waiting; the wording of an explanation is never combined |
 | Two codes moved underneath each other | The one with the lowest ID is shown at the top level |
 | Two new codes with the same name | Both kept, and pointed out |
 | One person coded the same passage twice, on two computers | Shown once; removing it removes both |
@@ -141,7 +169,7 @@ Lines are compared with the version both people started from:
 
 Two computers must always combine in exactly the same way, so this is part of the
 format. Strand has its own small implementation, with fixed examples as tests
-(`crates/core/tests/golden`), because an update to someone else's library could change the outcome.
+(`crates/core/tests/golden` for version 3, `golden-4` for version 4), because an update to someone else's library could change the outcome.
 
 ### History
 
@@ -166,11 +194,12 @@ from the folder. Texts are UTF-8, NFC, with `\n` line endings.
 A share file is plain text:
 
 ```
-{"strand":3,"project":"<id>","person":"<id>","device":"<id>","number":7,"previous":"<checksum of number 6>"}
+{"strand":4,"project":"<id>","person":"<id>","device":"<id>","number":7,"previous":"<checksum of number 6>"}
 …one change per line…
 {"changes":12,"sha256":"<checksum of everything above>"}
 ```
 
+- `strand` is 3 for a file without anything that version 4 added.
 - Without a correct last line, the file is incomplete or damaged.
 - `number` and `previous` show that a file is missing. They hold nothing up: each
   change is used as soon as what it depends on is here.
@@ -237,7 +266,7 @@ depends only on the change and what it mentions, so it is the same on every comp
 | No code underneath itself | Can arise by combining, so it is resolved, not refused |
 | Standard `.gitignore` and `.gitattributes`; encrypted addresses; no hidden second destination | Gone, along with git and servers |
 | *New* | An edit may only replace versions of that same field |
-| *New* | Codings and readings can only be removed in the name of the person who made them |
+| *New* | Codings, readings, evidence, rivals and puzzles can only be removed in the name of the person who made them |
 
 Version 1 refused everything if one thing was wrong. Now the
 rest is still used, because a colleague's faulty file shouldn't stop the project.
@@ -262,8 +291,8 @@ lock                       makes sure that only one window uses the project
   private memos. Strand refuses to save a backup in the shared folder.
 - The daily copies help against damage, not against a lost computer.
 - A restored backup doesn't know the shared folder, so you choose it again.
-- A source can be removed completely until it is first shared, with all coding and
-  readings of it, and its PDF. The daily copies are renewed, so that it isn't in there either.
+- A source can be removed completely until it is first shared, with all coding, readings,
+  evidence and puzzles in it, and its PDF. The daily copies are renewed, so that it isn't in there either.
 - If the database is lost, joining again from the shared folder brings back
   everything that was shared.
 
@@ -280,7 +309,9 @@ lock                       makes sure that only one window uses the project
 - **Links to memos never contain a title.** They are stored as
   `[memo](strand:memo/<id>)`, for all memos, and Strand looks up the name. A
   colleague without that memo sees "private memo". If you share it later, the name appears.
-  Strand enforces this in every text it shares: memos, readings, definitions and notes.
+  Strand enforces this in every text it shares: memos, readings, definitions, explanations,
+  evidence, puzzles and notes.
+- Explanations and puzzles can't be private yet. Until you share, they are only on this computer.
 - Strand can't notice a private title or idea that you type out yourself.
 
 Other links are as before, with the new IDs. Private memos aren't on your other
@@ -327,6 +358,20 @@ computer either; a backup file is the only way to move them.
 
 A new kind of change, field or rule needs a higher `strand` number. Older versions hold
 such files until they are updated; they never guess.
+
+## Versions 3 and 4
+
+A project is marked as version 4 in its database once it holds something that version 4
+added, and not before. A file or project of version 3 is read as it is, without converting anything.
+
+For someone whose Strand only knows version 3:
+
+- Explanations, evidence and puzzles are shared in a file of their own, after the rest.
+  That file waits until they update. Everything else keeps arriving.
+- They can't join a project whose folder has such a file until they update.
+- Links to explanations in memos look like plain Markdown.
+- The project check is the same for everyone until there is an explanation or puzzle. After
+  that, theirs differs.
 
 ## Projects in earlier versions
 
