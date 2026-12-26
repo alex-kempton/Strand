@@ -173,6 +173,8 @@ export function Reader(props: {
       if (sheet?.layer !== layer) {
         sheet = { layer, ...alignPage(text, start, end, layer.shown) };
         sheets.current.set(layer.page, sheet);
+        // From here on, what is selected can be found in the text.
+        layer.box.dataset.ready = "";
         layer.box.classList.toggle("unmatched", !isFound(sheet, text, start, end));
       }
       const describe = (items: (Mark | "focus" | "pending")[]) => {

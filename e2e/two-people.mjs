@@ -121,7 +121,7 @@ class Person {
   static LOCATE = `const texts = [];
     if (!document.querySelector(".text")) return null;
     const walk = document.createTreeWalker(document.querySelector(".text"), NodeFilter.SHOW_TEXT);
-    for (let n; (n = walk.nextNode()); ) if (n.parentElement.closest(".textLayer"))
+    for (let n; (n = walk.nextNode()); ) if (n.parentElement.closest("[data-ready] .textLayer"))
       [...n.data].forEach((c, i) => c.trim() && texts.push([n, i, c]));
     const wanted = arguments[0].replace(/\\s/g, "");
     const at = texts.map((t) => t[2]).join("").indexOf(wanted);
@@ -184,7 +184,8 @@ class Person {
   async code(words, name) {
     await this.select(words);
     await this.type("#pick-code", name + "\uE007");
-    await this.find("mark", words.slice(0, 8));
+    // Not just the selection, which is a mark as well: saving can move the list.
+    await this.find("mark[data-ids]:not(.pending)", words.slice(0, 8));
   }
   /** Press keys one by one, wherever the cursor is. */
   async press(text) {
