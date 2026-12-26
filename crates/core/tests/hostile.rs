@@ -88,6 +88,9 @@ fn changes_strand_would_never_make_are_refused() {
     let ana = s.t.ana.snap().me.unwrap();
     let heads = &s.t.ana.memo(memo).heads;
     let title = heads[&Field::Title][0];
+    let e = s.t.ana.project.add_explanation("Time", None).unwrap();
+    let p = s.t.ana.project.add_puzzle(source, 0, 7, "I never", "Odd").unwrap();
+    s.t.settle();
     for parts in [
         // Colours and names that aren't.
         r#""change":"add-code","name":"x","definition":"","colour":"url(https://evil.example/x)","parent":null"#.to_string(),
@@ -112,6 +115,36 @@ fn changes_strand_would_never_make_are_refused() {
         format!(r#""change":"remove-coding","removes":["{code}"]"#),
         // A second beginning.
         r#""change":"create-project","name":"Mine""#.into(),
+    ] {
+        let line = s.line(&parts);
+        s.assert_refused(line);
+    }
+    // Explanations and puzzles that point at the wrong things, or say what they can't.
+    let status = |value: &str| {
+        format!(r#""change":"edit-explanation","explanation":"{e}","set":{{"status":"{value}"}},"replaces":{{"status":["{e}"]}}"#)
+    };
+    let answer = |value: &str| {
+        format!(r#""change":"edit-puzzle","puzzle":"{p}","set":{{"answer":"{value}"}},"replaces":{{"answer":["{p}"]}}"#)
+    };
+    for parts in [
+        r#""change":"add-explanation","statement":" ""#.to_string(),
+        r#""change":"add-explanation","statement":"a\u0007""#.into(),
+        status("proven"),
+        status("rejected"),
+        status("rejected\\n "),
+        answer(""),
+        answer("strand:explanation/x"),
+        answer(&format!("strand:explanation/{code}")),
+        format!(r#""change":"edit-explanation","explanation":"{e}","set":{{"answer":null}},"replaces":{{"answer":["{e}"]}}"#),
+        format!(r#""change":"edit-puzzle","puzzle":"{e}","set":{{"answer":"x"}},"replaces":{{"answer":["{e}"]}}"#),
+        format!(r#""change":"delete-explanation","explanation":"{e}","replaces":{{"status":["{e}"]}}"#),
+        format!(r#""change":"add-rival","explanations":["{e}","{e}"]"#),
+        format!(r#""change":"add-rival","explanations":["{}","{}"]"#, e.min(code), e.max(code)),
+        format!(r#""change":"add-evidence","explanation":"{code}","source":"{source}","start":0,"end":3,"bearing":"supports","why":"""#),
+        format!(r#""change":"add-evidence","explanation":"{e}","source":"{source}","start":0,"end":999,"bearing":"supports","why":"""#),
+        format!(r#""change":"add-puzzle","source":"{source}","start":4,"end":4,"text":"x""#),
+        format!(r#""change":"remove-puzzle","removes":["{p}"]"#),
+        format!(r#""change":"remove-evidence","removes":["{p}"]"#),
     ] {
         let line = s.line(&parts);
         s.assert_refused(line);
@@ -221,7 +254,7 @@ fn files_from_a_newer_version_wait_for_an_update() {
     let mut s = scene();
     let before = s.t.ana.snap().fingerprint;
     let note = s.line(r#""change":"note","text":"x""#);
-    s.push_as(4, std::slice::from_ref(&note));
+    s.push_as(5, std::slice::from_ref(&note));
     let line = s.line(r#""change":"add-video","title":"x""#);
     s.push(&[line, note.clone()]);
     // A field this version doesn't know must not be quietly dropped.
@@ -426,7 +459,7 @@ fn folders_that_hold_something_else_are_refused() {
         body.push_str(&format!("{{\"changes\":0,\"sha256\":\"{sha}\"}}\n"));
         (format!("people/{}/{DEVICE}/000001-{}.strand", &id[..16], sha.short()), body)
     };
-    for (strand, why) in [(2, "earlier version"), (4, "newer version")] {
+    for (strand, why) in [(2, "earlier version"), (5, "newer version")] {
         let (name, body) = share(strand);
         refused(&|| put(&folder, &name, body.as_bytes()), why);
     }

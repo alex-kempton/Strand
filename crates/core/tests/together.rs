@@ -466,6 +466,12 @@ fn random_work(seed: u64) -> usize {
         let code = pick(p.state().codes.len(), &mut dice).map(|i| p.state().codes[i].id);
         let other = pick(p.state().codes.len(), &mut dice).map(|i| p.state().codes[i].id);
         let memo = pick(p.state().memos.len(), &mut dice).map(|i| p.state().memos[i].id);
+        let explanations: Vec<Id> = p.state().thinking.explanations.iter().map(|e| e.id).collect();
+        let e = pick(explanations.len(), &mut dice).map(|i| explanations[i]);
+        if dice.roll(3) == 0 {
+            random_thinking(p, source, e, &mut dice);
+            continue;
+        }
         match (dice.roll(14), code, memo) {
             (0, ..) => drop(p.project.add_code(["A", "B"][dice.roll(2)], RED, other).unwrap()),
             (1, Some(c), _) => p.define(c, &format!("{}", dice.roll(3))),
@@ -503,6 +509,7 @@ fn random_work(seed: u64) -> usize {
                 p.project.decide(d.item, d.field, &ids, v.value).unwrap();
                 decided += 1;
             }
+            (13, ..) if e.is_some_and(|e| p.explanation(e).kept.is_some()) => p.project.keep(e.unwrap()).unwrap(),
             (10, Some(c), _) if p.code(c).kept.is_some() => p.project.keep(c).unwrap(),
             (10 | 11, ..) => drop(p.project.share("").unwrap()),
             _ => {
@@ -520,12 +527,54 @@ fn random_work(seed: u64) -> usize {
     decided
 }
 
+fn random_thinking(p: &mut Person, source: Id, explanation: Option<Id>, dice: &mut Dice) {
+    let me = p.snap().me;
+    let thinking = p.state().thinking.clone();
+    let puzzle = thinking.puzzles.get(dice.roll(4)).map(|p| p.id);
+    let word = ["a", "b", "c"][dice.roll(3)];
+    match (dice.roll(12), explanation) {
+        (0, _) | (_, None) => drop(p.project.add_explanation(word, explanation).unwrap()),
+        (1 | 2, Some(e)) => p.explain(e, |e| e.statement = word.into()).unwrap(),
+        (3 | 4, Some(e)) => {
+            let status = ["considering", "holding", "rejected\nno", "holding\nyes"][dice.roll(4)];
+            p.explain(e, |e| e.status = status.into()).unwrap();
+        }
+        (5, Some(e)) => drop(p.project.delete_explanation(e)),
+        (6, Some(e)) => {
+            let bearing = [Bearing::Supports, Bearing::Challenges, Bearing::Unsure][dice.roll(3)];
+            let _ = p.project.add_evidence(e, source, 0, 7, "I never", bearing, "");
+        }
+        (7, _) => {
+            if let Some(own) = thinking.evidence.iter().find(|e| Some(e.coder) == me) {
+                p.project.remove_evidence(own.id).unwrap();
+            }
+        }
+        (8, Some(e)) => drop(p.project.add_rival(e, thinking.explanations[0].id)),
+        (9, _) => {
+            if let Some(own) = thinking.rivals.iter().find(|r| Some(r.coder) == me) {
+                p.project.remove_rival(own.id).unwrap();
+            }
+        }
+        (10, _) => drop(p.project.add_puzzle(source, 0, 7, "I never", word).unwrap()),
+        (_, Some(e)) => {
+            let Some(id) = puzzle else { return };
+            let explained = format!("strand:explanation/{e}");
+            p.answer(id, [None, Some(word), Some(explained.as_str())][dice.roll(3)]).unwrap();
+        }
+    }
+}
+
 /// Files made when the format was settled. If this fails, colleagues with an
 /// older version would see a different project: raise `FORMAT` instead of
 /// changing the expected result.
 #[test]
 fn the_rules_have_not_changed() {
-    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    // Made by the version of Strand that had format 3, and never to be made again.
+    let project = golden(&tests.join("golden"));
+    assert!(project.state().thinking == Thinking::default());
+
+    let newest = tests.join("golden-4");
     if std::env::var_os("STRAND_NEW_GOLDEN").is_some() {
         let mut t = busy();
         let a = t.ana.project.add_code("Moved", RED, None).unwrap();
@@ -540,17 +589,205 @@ fn the_rules_have_not_changed() {
         t.cy.project.delete_memo(m).unwrap();
         t.settle();
         t.ana.define(a, "last");
+        let e = t.ana.project.add_explanation("Trust needs time", None).unwrap();
+        let rival = t.ana.project.add_explanation("Trust needs luck", Some(e)).unwrap();
+        let p = t.ana.project.add_puzzle(t.source, 0, 7, "I never", "Not even once?").unwrap();
         t.settle();
-        copy(&t.ana.folder, &golden);
-        fs::write(golden.join("expected.txt"), t.ana.snap().fingerprint).unwrap();
+        t.ana.project.add_evidence(e, t.source, 0, 7, "I never", Bearing::Challenges, "So early").unwrap();
+        t.ben.project.add_evidence(rival, t.source, 2, 7, "never", Bearing::Supports, "").unwrap();
+        t.ana.explain(e, |e| e.status = "holding".into()).unwrap();
+        t.ben.explain(e, |e| e.status = "rejected\nNot for P1".into()).unwrap();
+        t.cy.explain(e, |e| e.statement = "Trust needs time and luck".into()).unwrap();
+        t.cy.project.delete_explanation(rival).unwrap();
+        t.ana.answer(p, Some(&format!("strand:explanation/{e}"))).unwrap();
+        t.ben.answer(p, Some("She means the first week")).unwrap();
+        t.settle();
+        copy(&t.ana.folder, &newest);
+        fs::write(newest.join("expected.txt"), t.ana.snap().fingerprint).unwrap();
     }
+    let project = golden(&newest);
+    let Thinking { explanations, rivals, evidence, puzzles } = &project.state().thinking;
+    assert_eq!((explanations.len(), rivals.len(), evidence.len(), puzzles.len()), (2, 1, 2, 1));
+    let undecided = |f| project.state().decisions.iter().any(|d| d.field == f);
+    assert!(undecided(Field::Status) && undecided(Field::Answer) && !undecided(Field::Statement));
+}
+
+fn golden(from: &std::path::Path) -> Project {
     let dir = tempfile::TempDir::new().unwrap();
-    copy(&golden, dir.path());
+    copy(from, dir.path());
     let expected = fs::read_to_string(dir.path().join("expected.txt")).unwrap();
     let project = Project::join(dir.path().to_str().unwrap(), &dir.path().join("p")).unwrap();
     let state = project.state();
     assert!(state.codes.len() == 3 && !state.decisions.is_empty() && !state.notices.is_empty());
     assert_eq!(project.snapshot().unwrap().fingerprint, expected);
+    project
+}
+
+// ---- explanations and puzzles --------------------------------------------------
+
+#[test]
+fn rival_views_of_an_explanation_wait_for_a_decision() {
+    let mut t = team();
+    let e = t.ana.project.add_explanation("  Trust needs time\n", None).unwrap();
+    assert_eq!(t.ana.explanation(e).statement, "Trust needs time");
+    assert_eq!(t.ana.explanation(e).status, "considering");
+    t.settle();
+    // Rejecting takes a reason.
+    assert!(t.ana.explain(e, |e| e.status = "rejected\n ".into()).unwrap_err().to_string().contains("why"));
+    assert!(t.ana.explain(e, |e| e.status = "proven".into()).is_err());
+    t.ana.explain(e, |e| e.status = "holding".into()).unwrap();
+    t.ben.explain(e, |e| e.status = "rejected\n  P1 trusted at once ".into()).unwrap();
+    t.cy.explain(e, |e| e.statement = "Trust needs time and luck".into()).unwrap();
+    t.settle();
+    let d = &t.cy.state().decisions;
+    assert_eq!((d.len(), d[0].field, d[0].versions.len()), (1, Field::Status, 2));
+    assert_eq!(t.ana.explanation(e).statement, "Trust needs time and luck");
+    t.cy.choose("rejected\nP1 trusted at once");
+    t.settle();
+    assert!(t.ana.state().decisions.is_empty());
+    let told: Vec<String> =
+        t.ana.project.history(Some(e), 9).unwrap().into_iter().map(|h| format!("{}: {}", h.author, h.message)).collect();
+    assert!(told[0].contains("kept Ben's view of it over Ana's"), "{told:?}");
+    assert!(told.iter().any(|m| m.contains("rejected it: P1 trusted at once")), "{told:?}");
+    assert!(told.iter().any(|m| m.contains("reworded it as \u{201c}Trust needs time and luck\u{201d}")), "{told:?}");
+    assert_eq!(told.last().unwrap(), "Ana: Added the explanation \u{201c}Trust needs time\u{201d}");
+}
+
+#[test]
+fn a_challenge_cannot_quietly_disappear() {
+    let mut t = team();
+    let e = t.ana.project.add_explanation("Trust needs time", None).unwrap();
+    t.settle();
+    let add = |p: &mut Person, bearing| {
+        p.project.add_evidence(e, t.source, 2, 7, "never", bearing, "Never is long")
+    };
+    let challenge = add(&mut t.ben, Bearing::Challenges).unwrap();
+    assert!(add(&mut t.ben, Bearing::Challenges).is_err(), "already there");
+    // Ana deletes it without having seen that.
+    t.ana.project.delete_explanation(e).unwrap();
+    assert!(t.ana.state().thinking.explanations.is_empty());
+    t.settle();
+    assert!(t.ana.explanation(e).kept.unwrap().in_use);
+    assert!(t.ana.project.delete_explanation(e).is_err());
+    assert!(t.ana.project.remove_evidence(challenge).is_err());
+    t.ana.project.keep(e).unwrap();
+    t.settle();
+    assert!(t.ben.explanation(e).kept.is_none());
+    t.ben.project.remove_evidence(challenge).unwrap();
+    t.settle();
+    assert!(t.ana.state().thinking.evidence.is_empty());
+    let told = t.ana.project.history(Some(e), 9).unwrap();
+    assert!(told.iter().any(|h| h.message.ends_with("that challenges \u{201c}Trust needs time\u{201d}: Never is long")));
+}
+
+#[test]
+fn rivals_stand_side_by_side() {
+    let mut t = team();
+    let a = t.ana.project.add_explanation("Time", None).unwrap();
+    let b = t.ana.project.add_explanation("Luck", Some(a)).unwrap();
+    let c = t.ana.project.add_explanation("Staff", None).unwrap();
+    assert!(t.ana.project.add_rival(b, a).is_err(), "already rivals");
+    assert!(t.ana.project.add_rival(c, c).is_err());
+    t.settle();
+    let link = t.ben.state().thinking.rivals[0].clone();
+    assert_eq!(link.explanations, [a.min(b), a.max(b)]);
+    assert!(t.ben.project.remove_rival(link.id).is_err());
+    t.ana.project.remove_rival(link.id).unwrap();
+    t.ana.project.add_rival(a, b).unwrap();
+    t.settle();
+    assert_eq!(t.ben.state().thinking.rivals.len(), 1);
+    t.ben.project.delete_explanation(b).unwrap();
+    t.settle();
+    assert!(t.ana.state().thinking.rivals.is_empty());
+}
+
+#[test]
+fn puzzles_are_closed_and_opened_again() {
+    let mut t = team();
+    let e = t.ana.project.add_explanation("Trust needs time", None).unwrap();
+    let p = t.ana.project.add_puzzle(t.source, 2, 7, "never", "Not even with the nurse?").unwrap();
+    assert!(t.ana.project.add_puzzle(t.source, 2, 7, "never", " ").is_err());
+    t.settle();
+    let explained = format!("strand:explanation/{e}");
+    t.ben.answer(p, Some(&explained)).unwrap();
+    assert!(t.ben.answer(p, Some("strand:explanation/that")).is_err());
+    assert!(t.ben.project.delete_explanation(e).is_err());
+    t.settle();
+    assert_eq!(t.ana.puzzle(p).answer.as_deref(), Some(explained.as_str()));
+    t.ana.answer(p, None).unwrap();
+    t.cy.answer(p, Some("She means the first week")).unwrap();
+    t.settle();
+    assert_eq!(t.ana.state().decisions[0].field, Field::Answer);
+    t.ana.choose("She means the first week");
+    t.settle();
+    assert_eq!(t.ben.puzzle(p).answer.as_deref(), Some("She means the first week"));
+    assert!(t.ben.project.remove_puzzle(p).is_err());
+    let told: Vec<String> = t.ben.project.history(Some(p), 9).unwrap().into_iter().map(|h| h.message).collect();
+    assert!(told.iter().any(|m| m.ends_with("explained by \u{201c}Trust needs time\u{201d}")), "{told:?}");
+    assert!(told.iter().any(|m| m.ends_with("opened it again")), "{told:?}");
+    t.ana.project.remove_puzzle(p).unwrap();
+    t.settle();
+    assert!(t.ben.state().thinking.puzzles.is_empty());
+}
+
+fn format_in(root: &std::path::Path) -> String {
+    let db = rusqlite::Connection::open(root.join("project.db")).unwrap();
+    db.query_row("SELECT value FROM settings WHERE name = 'format'", [], |r| r.get(0)).unwrap()
+}
+
+/// Colleagues who haven't updated Strand yet still get everything it knows.
+#[test]
+fn only_explanations_and_puzzles_need_the_newer_format() {
+    let mut t = team();
+    let dir = t.dir.path().to_path_buf();
+    let root = |name| dir.join(name);
+    let (ana, ben) = (root("Ana"), root("Ben"));
+    let memo = t.ana.project.add_memo("Ideas", "x", false).unwrap();
+    assert_eq!(format_in(&ana), "3");
+    let e = t.ana.project.add_explanation("Time", None).unwrap();
+    assert_eq!(format_in(&ana), "4");
+    let c = t.ana.project.add_code("Trust", RED, None).unwrap();
+    t.ana.project.add_evidence(e, t.source, 0, 7, "I never", Bearing::Supports, "").unwrap();
+    t.ana.project.add_coding(t.source, c, 0, 7, "I never").unwrap();
+    t.ana.share();
+    let new: Vec<(String, Vec<u8>)> = list(&t.ana.folder)
+        .into_iter()
+        .filter(|(n, _)| n.ends_with(".strand") && !t.ben.folder.join(n).exists())
+        .collect();
+    assert_eq!(new.len(), 2);
+    let text = |i: usize| String::from_utf8(new[i].1.clone()).unwrap();
+    assert!(text(0).starts_with("{\"strand\":3,") && text(0).contains("add-coding") && text(0).contains("edit-memo"));
+    assert!(!text(0).contains("explanation") && !text(0).contains("evidence"));
+    assert!(text(1).starts_with("{\"strand\":4,") && text(1).contains("add-evidence"));
+
+    // Receiving one marks a project too, and so does a backup of it.
+    assert_eq!(format_in(&ben), "3");
+    t.settle();
+    assert_eq!(t.ben.memo(memo).title, "Ideas");
+    assert_eq!(format_in(&ben), "4");
+    let backup = dir.join("b.strandbackup");
+    t.ben.project.back_up(&backup).unwrap();
+    let restored = Project::restore(&backup, &root("Restored")).unwrap();
+    assert_eq!(restored.snapshot().unwrap().fingerprint, t.ana.snap().fingerprint);
+    drop(restored);
+    assert_eq!(format_in(&root("Restored")), "4");
+    assert_eq!(Project::open(&root("Restored")).unwrap().state().thinking.evidence.len(), 1);
+}
+
+#[test]
+fn links_to_private_memos_lose_their_titles_here_too() {
+    let mut t = team();
+    let memo = t.ana.project.add_memo("Secret", "x", true).unwrap();
+    let link = format!("see [Secret](strand:memo/{memo})");
+    let e = t.ana.project.add_explanation(&link, None).unwrap();
+    t.ana.explain(e, |e| e.status = format!("rejected\n{link}")).unwrap();
+    t.ana.project.add_evidence(e, t.source, 2, 7, "never", Bearing::Unsure, &link).unwrap();
+    let p = t.ana.project.add_puzzle(t.source, 2, 7, "never", &link).unwrap();
+    t.ana.answer(p, Some(&link)).unwrap();
+    t.ana.share();
+    let shared = list(&t.ana.folder);
+    assert!(shared.values().any(|b| String::from_utf8_lossy(b).contains("see [memo](strand:memo/")));
+    assert!(!shared.values().any(|b| String::from_utf8_lossy(b).contains("Secret")));
 }
 
 #[test]
@@ -898,9 +1135,15 @@ fn a_source_can_be_taken_back_until_it_is_shared() {
     let coding = t.ana.project.add_coding(s, c, 0, 10, "Overlooked").unwrap();
     t.ana.project.remove_coding(coding).unwrap();
     t.ana.project.add_reading(s, 0, 10, "Overlooked", "x").unwrap();
+    let e = t.ana.project.add_explanation("Time", None).unwrap();
+    t.ana.project.add_evidence(e, s, 0, 10, "Overlooked", Bearing::Supports, name).unwrap();
+    let p = t.ana.project.add_puzzle(s, 0, 10, "Overlooked", name).unwrap();
+    t.ana.answer(p, Some(name)).unwrap();
     t.ana.project.remove_source(s).unwrap();
     assert_eq!(t.ana.state().sources.len(), 1);
-    assert_eq!(t.ana.snap().unshared, 1);
+    assert!(t.ana.state().thinking.evidence.is_empty() && t.ana.state().thinking.puzzles.is_empty());
+    // The code and the explanation.
+    assert_eq!(t.ana.snap().unshared, 2);
     // No trace, in Strand's own storage either.
     let traces: Vec<String> = list(&t.dir.path().join("Ana"))
         .into_iter()

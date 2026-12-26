@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::change::{as_id, is_visible, Change, Field, What};
+use crate::change::{as_id, explained_by, is_visible, Change, Field, What};
 use crate::id::Id;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -189,6 +189,7 @@ impl Known {
     fn is_sound(&self, id: Id, change: &Change, text: Option<&Vec<char>>) -> bool {
         let what = |id: &Id| self.changes.get(id).map(|(c, _)| &c.what);
         let is_code = |id: &Id| matches!(what(id), Some(What::AddCode { .. }));
+        let is_explanation = |id: &Id| matches!(what(id), Some(What::AddExplanation { .. }));
         let is_person = |id: &Id| matches!(what(id), Some(What::AddPerson { .. }));
         let within = |source: &Id, end: usize| {
             matches!(what(source), Some(What::AddSource { length, .. }) if end <= *length)
@@ -215,6 +216,28 @@ impl Known {
             && match &change.what {
                 What::CreateProject { .. } => id == self.project,
                 What::AddPerson { .. } | What::AddMemo {} | What::Note { .. } => true,
+                What::AddExplanation { .. } => true,
+                What::EditExplanation { explanation, .. } | What::DeleteExplanation { explanation, .. } => {
+                    is_explanation(explanation) && versions()
+                }
+                What::AddRival { explanations } => explanations.iter().all(is_explanation),
+                What::AddEvidence { explanation, source, end, .. } => {
+                    is_explanation(explanation) && within(source, *end)
+                }
+                What::AddPuzzle { source, end, .. } => within(source, *end),
+                What::EditPuzzle { puzzle, set, .. } => {
+                    let answer = set.get(&Field::Answer).unwrap_or(&Value::Null);
+                    matches!(what(puzzle), Some(What::AddPuzzle { .. }))
+                        && explained_by(answer).as_ref().is_none_or(is_explanation)
+                        && versions()
+                }
+                What::RemoveRival { removes } => own(removes, &|w| matches!(w, What::AddRival { .. })),
+                What::RemoveEvidence { removes } => {
+                    own(removes, &|w| matches!(w, What::AddEvidence { .. }))
+                }
+                What::RemovePuzzle { removes } => {
+                    own(removes, &|w| matches!(w, What::AddPuzzle { .. }))
+                }
                 What::AddSource { length, .. } => {
                     text.is_some_and(|t| t.len() == *length && t.iter().all(|c| is_visible(*c)))
                 },

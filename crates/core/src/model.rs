@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::change::{Field, Heads};
+use crate::change::{Bearing, Field, Heads};
 use crate::id::Id;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -87,12 +87,74 @@ pub struct Reading {
     pub created_at: String,
 }
 
+/// What someone thinks is going on. Always provisional.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Explanation {
+    pub id: Id,
+    pub statement: String,
+    /// `considering`, `holding` or `rejected`, and on the lines below it why.
+    pub status: String,
+    pub created_by: Id,
+    pub created_at: String,
+    pub heads: Heads,
+    pub kept: Option<Kept>,
+}
+
+/// Two explanations of the same thing.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Rival {
+    pub id: Id,
+    pub explanations: [Id; 2],
+    pub coder: Id,
+}
+
+/// A passage that bears on an explanation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Evidence {
+    pub id: Id,
+    pub explanation: Id,
+    pub source: Id,
+    pub coder: Id,
+    pub start: usize,
+    pub end: usize,
+    pub quote: String,
+    pub bearing: Bearing,
+    /// May be empty.
+    pub why: String,
+    pub created_at: String,
+}
+
+/// A passage that doesn't fit what someone expected.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Puzzle {
+    pub id: Id,
+    pub source: Id,
+    pub coder: Id,
+    pub start: usize,
+    pub end: usize,
+    pub quote: String,
+    pub text: String,
+    pub created_at: String,
+    /// `None` while it is open. Otherwise `strand:explanation/<id>`, or why it no longer puzzles.
+    pub answer: Option<String>,
+    pub heads: Heads,
+}
+
+/// What format 4 added. Each list has the oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Thinking {
+    pub explanations: Vec<Explanation>,
+    pub rivals: Vec<Rival>,
+    pub evidence: Vec<Evidence>,
+    pub puzzles: Vec<Puzzle>,
+}
+
 /// People changed the same thing without seeing each other's change.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Decision {
     pub item: Id,
     pub field: Field,
-    /// The name of the code or memo.
+    /// The name of the code or memo, or the start of an explanation or puzzle.
     pub subject: String,
     pub versions: Vec<Version>,
     /// For the text of memos: all versions in one.
@@ -128,6 +190,10 @@ pub struct State {
     pub readings: Vec<Reading>,
     pub decisions: Vec<Decision>,
     pub notices: Vec<Notice>,
+    /// Counted in the fingerprint only if there is any, so that colleagues with an
+    /// older version see the same one until then.
+    #[serde(skip)]
+    pub thinking: Thinking,
 }
 
 /// Everything the interface needs except the texts themselves.
@@ -140,6 +206,8 @@ pub struct Snapshot {
     pub me: Option<Id>,
     #[serde(flatten)]
     pub state: State,
+    #[serde(flatten)]
+    pub thinking: Thinking,
     /// Memos that exist only on this computer.
     pub private: Vec<Id>,
     /// Sources and memos that were never shared, so they can still be taken back.

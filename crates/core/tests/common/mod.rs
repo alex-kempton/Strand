@@ -47,6 +47,25 @@ impl Person {
     pub fn code(&self, id: Id) -> Code {
         self.state().codes.iter().find(|c| c.id == id).expect("code exists").clone()
     }
+    pub fn explanation(&self, id: Id) -> Explanation {
+        self.state().thinking.explanations.iter().find(|e| e.id == id).expect("explanation exists").clone()
+    }
+    pub fn puzzle(&self, id: Id) -> Puzzle {
+        self.state().thinking.puzzles.iter().find(|p| p.id == id).expect("puzzle exists").clone()
+    }
+    /// Change an explanation from what is shown now.
+    pub fn explain(&mut self, id: Id, change: impl FnOnce(&mut ExplanationEdit)) -> Result<()> {
+        let now = self.explanation(id);
+        let before = ExplanationEdit { statement: now.statement, status: now.status };
+        let mut after = before.clone();
+        change(&mut after);
+        let heads = self.one_version(id, now.heads);
+        self.project.update_explanation(id, after, &before, &heads)
+    }
+    pub fn answer(&mut self, id: Id, answer: Option<&str>) -> Result<()> {
+        let heads = self.one_version(id, self.puzzle(id).heads);
+        self.project.answer_puzzle(id, answer, &heads)
+    }
     pub fn memo(&self, id: Id) -> Memo {
         self.state().memos.iter().find(|m| m.id == id).expect("memo exists").clone()
     }

@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::change::{as_id, Field, Heads, What, CODE_FIELDS, MEMO_FIELDS};
+use crate::change::{
+    as_id, explained_by, Field, Heads, What, CODE_FIELDS, EXPLANATION_FIELDS, MEMO_FIELDS, PUZZLE_FIELDS,
+};
 use crate::id::Id;
 use crate::known::Known;
 use crate::model::*;
@@ -25,16 +27,17 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
     let mut codings: BTreeMap<(Id, usize, usize, Id, Id), Vec<Id>> = BTreeMap::new();
     let removed: HashSet<Id> = usable
         .iter()
-        .flat_map(|(_, c)| match &c.what {
-            What::RemoveCoding { removes } | What::RemoveReading { removes } => removes.as_slice(),
-            _ => &[],
-        })
+        .flat_map(|(_, c)| c.removes())
         .copied()
         .collect();
     let mut texts: HashMap<Id, &[char]> = HashMap::new();
     let mut codes = Vec::new();
     let mut memos = Vec::new();
     let mut readings = Vec::new();
+    let mut explanations = Vec::new();
+    let mut rivals: BTreeMap<([Id; 2], Id), Id> = BTreeMap::new();
+    let mut evidence = Vec::new();
+    let mut puzzles = Vec::new();
 
     for (id, change) in &usable {
         let (id, at) = (*id, &change.at);
@@ -62,6 +65,18 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
             }
             What::AddReading { source, start, end, text } if !removed.contains(&id) => {
                 readings.push((id, by, *source, *start, *end, text, at));
+            }
+            What::AddExplanation { .. } => explanations.push((id, by, at)),
+            What::AddRival { explanations } if !removed.contains(&id) => {
+                // Shown once, also if someone did this on two computers.
+                let first = rivals.entry((*explanations, by)).or_insert(id);
+                *first = id.min(*first);
+            }
+            What::AddEvidence { explanation, source, start, end, bearing, why } if !removed.contains(&id) => {
+                evidence.push((id, by, *explanation, *source, *start, *end, *bearing, why, at));
+            }
+            What::AddPuzzle { source, start, end, text } if !removed.contains(&id) => {
+                puzzles.push((id, by, *source, *start, *end, text, at));
             }
             _ => {}
         }
@@ -101,6 +116,49 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
     for (id, by, at) in memos {
         fields.memo(id, by, at, &mut state);
     }
+    for (id, coder, explanation, source, start, end, bearing, why, at) in evidence {
+        state.thinking.evidence.push(Evidence {
+            id,
+            explanation,
+            source,
+            coder,
+            start,
+            end,
+            quote: quote(&source, start, end),
+            bearing,
+            why: why.clone(),
+            created_at: at.clone(),
+        });
+    }
+    let mut used: HashSet<Id> = state.thinking.evidence.iter().map(|e| e.explanation).collect();
+    for (id, coder, source, start, end, text, at) in puzzles {
+        let answers = fields.groups(id, Field::Answer);
+        if answers.len() > 1 {
+            state.decisions.push(fields.decision(id, Field::Answer, &beginning(text), &answers));
+        }
+        used.extend(answers.iter().filter_map(|a| explained_by(&a.value)));
+        state.thinking.puzzles.push(Puzzle {
+            id,
+            source,
+            coder,
+            start,
+            end,
+            quote: quote(&source, start, end),
+            text: text.clone(),
+            created_at: at.clone(),
+            answer: answers[0].value.as_str().map(String::from),
+            heads: fields.heads(id, &PUZZLE_FIELDS),
+        });
+    }
+    for (id, by, at) in explanations {
+        fields.explanation(id, by, at, used.contains(&id), &mut state);
+    }
+    let here: HashSet<Id> = state.thinking.explanations.iter().map(|e| e.id).collect();
+    for ((explanations, coder), id) in rivals {
+        if explanations.iter().all(|e| here.contains(e)) {
+            state.thinking.rivals.push(Rival { id, explanations, coder });
+        }
+    }
 
     let name = |name: &str| name.to_lowercase();
     state.coders.sort_by_key(|c| (name(&c.name), c.id));
@@ -108,12 +166,28 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
     state.codes.sort_by_key(|c| (name(&c.name), c.id));
     state.memos.sort_by_key(|m| (name(&m.title), m.id));
     state.readings.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
+    let Thinking { explanations, rivals, evidence, puzzles } = &mut state.thinking;
+    explanations.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
+    rivals.sort_by_key(|r| r.id);
+    evidence.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
+    puzzles.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
     state.decisions.sort_by_key(|d| (d.item, d.field));
     state.notices.sort_by(|a, b| (a.item, &a.text).cmp(&(b.item, &b.text)));
     state
 }
 
-/// For each field of each code and memo, the versions nothing else replaces.
+/// The start of a text, to recognise it by.
+pub(crate) fn beginning(text: &str) -> String {
+    const LONGEST: usize = 80;
+    let line = text.lines().next().unwrap_or_default();
+    let mut short: String = line.chars().take(LONGEST).collect();
+    if short.len() < text.len() {
+        short.push('\u{2026}');
+    }
+    short
+}
+
+/// For each field of everything that can be edited, the versions nothing else replaces.
 fn current(usable: &[(Id, &crate::change::Change)]) -> Current<'static> {
     let mut replaced: HashSet<(Id, Field)> = HashSet::new();
     for (_, change) in usable {
@@ -127,6 +201,8 @@ fn current(usable: &[(Id, &crate::change::Change)]) -> Current<'static> {
             (_, Some((of, replaces))) => (of, replaces.keys().copied().collect()),
             (What::AddCode { .. }, _) => (*id, CODE_FIELDS.into()),
             (What::AddMemo {}, _) => (*id, MEMO_FIELDS.into()),
+            (What::AddExplanation { .. }, _) => (*id, EXPLANATION_FIELDS.into()),
+            (What::AddPuzzle { .. }, _) => (*id, PUZZLE_FIELDS.into()),
             _ => continue,
         };
         for field in fields {
@@ -293,6 +369,32 @@ impl Fields<'_> {
         decisions.retain(|d| codes.contains_key(&d.item));
         state.decisions.extend(decisions);
         state.codes = codes.into_values().collect();
+    }
+
+    // ---- explanations --------------------------------------------------------
+
+    /// Like a code, a deleted explanation stays while something builds on it.
+    fn explanation(&self, id: Id, by: Id, at: &str, used: bool, state: &mut State) {
+        if !used && self.is_deleted(id, &EXPLANATION_FIELDS) {
+            return;
+        }
+        let [statements, statuses] = EXPLANATION_FIELDS.map(|f| self.groups(id, f));
+        let text = |g: &Group| g.value.as_str().unwrap_or_default().to_string();
+        let statement = text(&statements[0]);
+        for (field, groups) in [(Field::Statement, &statements), (Field::Status, &statuses)] {
+            if groups.len() > 1 {
+                state.decisions.push(self.decision(id, field, &beginning(&statement), groups));
+            }
+        }
+        state.thinking.explanations.push(Explanation {
+            id,
+            statement,
+            status: text(&statuses[0]),
+            created_by: by,
+            created_at: at.to_string(),
+            heads: self.heads(id, &EXPLANATION_FIELDS),
+            kept: self.kept(id, &EXPLANATION_FIELDS),
+        });
     }
 
     // ---- memos ---------------------------------------------------------------

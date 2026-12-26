@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
-use crate::change::{time_text, FORMAT};
+use crate::change::{format_of, time_text, FORMAT, OLDEST};
 use crate::error::{msg, Error, Result};
 use crate::folder::place;
 use crate::id::{random_name, Id};
@@ -62,7 +62,7 @@ impl Store {
         create_private_dir(root)?;
         let store = connect(root)?;
         store.db.execute_batch(TABLES)?;
-        store.set("format", &FORMAT.to_string())?;
+        store.set("format", &OLDEST.to_string())?;
         Ok(store)
     }
 
@@ -171,6 +171,14 @@ impl Store {
             "INSERT INTO changes VALUES (?1, ?2, 0, 0, NULL)"
         };
         self.db.prepare_cached(table)?.execute(params![id.to_string(), line])?;
+        self.mark_format(line)
+    }
+
+    /// An older Strand must not open a project that holds more than it knows.
+    fn mark_format(&self, line: &str) -> Result<()> {
+        if format_of(line) > OLDEST {
+            self.set("format", &FORMAT.to_string())?;
+        }
         Ok(())
     }
 
@@ -183,7 +191,7 @@ impl Store {
                     sent = 1, file = CASE in_folder WHEN 1 THEN file ELSE ?3 END, in_folder = 1",
             )?
             .execute(params![id.to_string(), line, file])?;
-        Ok(())
+        self.mark_format(line)
     }
 
     /// The share file a change came in.
@@ -379,9 +387,9 @@ pub(crate) fn unshared(db: &Connection) -> Result<usize> {
     Ok(db.query_row(sql, [], |r| r.get::<_, i64>(0))? as usize)
 }
 
-pub(crate) fn check_format(db: &Connection) -> Result<()> {
+pub(crate) fn check_format(db: &Connection) -> Result<u32> {
     match setting(db, "format").ok().flatten().and_then(|f| f.parse::<u32>().ok()) {
-        Some(FORMAT) => Ok(()),
+        Some(known @ OLDEST..=FORMAT) => Ok(known),
         Some(newer) if newer > FORMAT => {
             msg("This project was made with a newer version of Strand. Please update.")
         }

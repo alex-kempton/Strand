@@ -8,7 +8,10 @@ use serde_json::Value;
 use crate::error::{msg, Result};
 use crate::id::{is_hex, Id};
 
-pub const FORMAT: u32 = 3;
+/// The newest format, and the oldest that is still understood. Files and projects
+/// are only marked as `FORMAT` once they hold something the older one doesn't have.
+pub const FORMAT: u32 = 4;
+pub const OLDEST: u32 = 3;
 
 // These limits are part of the format: a change that one computer accepts must
 // be accepted by all.
@@ -26,10 +29,31 @@ pub enum Field {
     Parent,
     Title,
     Text,
+    Statement,
+    Status,
+    Answer,
 }
 
 pub const CODE_FIELDS: [Field; 4] = [Field::Name, Field::Definition, Field::Colour, Field::Parent];
 pub const MEMO_FIELDS: [Field; 2] = [Field::Title, Field::Text];
+pub const EXPLANATION_FIELDS: [Field; 2] = [Field::Statement, Field::Status];
+pub const PUZZLE_FIELDS: [Field; 1] = [Field::Answer];
+
+/// What an explanation can be. Never proven: every explanation is provisional.
+const STATUSES: [&str; 3] = [CONSIDERING, "holding", REJECTED];
+const CONSIDERING: &str = "considering";
+const REJECTED: &str = "rejected";
+/// An answer to a puzzle that starts with this names the explanation that accounts for it.
+pub(crate) const EXPLAINED_BY: &str = "strand:explanation/";
+
+/// How a passage bears on an explanation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Bearing {
+    Supports,
+    Challenges,
+    Unsure,
+}
 
 /// For each field, the versions a change replaces or an editor was looking at.
 pub type Heads = BTreeMap<Field, Vec<Id>>;
@@ -63,6 +87,28 @@ pub(crate) enum What {
     AddReading { source: Id, start: usize, end: usize, text: String },
     RemoveReading { removes: Vec<Id> },
     Note { text: String },
+    // Since format 4. Also listed in `NEW_KINDS`.
+    AddExplanation { statement: String },
+    EditExplanation { explanation: Id, set: Set, replaces: Heads },
+    DeleteExplanation { explanation: Id, replaces: Heads },
+    AddRival { explanations: [Id; 2] },
+    RemoveRival { removes: Vec<Id> },
+    AddEvidence { explanation: Id, source: Id, start: usize, end: usize, bearing: Bearing, why: String },
+    RemoveEvidence { removes: Vec<Id> },
+    AddPuzzle { source: Id, start: usize, end: usize, text: String },
+    EditPuzzle { puzzle: Id, set: Set, replaces: Heads },
+    RemovePuzzle { removes: Vec<Id> },
+}
+
+const NEW_KINDS: [&str; 10] = [
+    "add-explanation", "edit-explanation", "delete-explanation", "add-rival", "remove-rival",
+    "add-evidence", "remove-evidence", "add-puzzle", "edit-puzzle", "remove-puzzle",
+];
+
+/// The oldest format that has this kind of change.
+pub(crate) fn format_of(line: &str) -> u32 {
+    let kind = line.strip_prefix("{\"change\":\"").and_then(|l| l.split('"').next());
+    if kind.is_some_and(|k| NEW_KINDS.contains(&k)) { FORMAT } else { OLDEST }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,7 +143,7 @@ impl Change {
         };
         match &self.what {
             What::CreateProject { .. } | What::AddPerson { .. } | What::AddSource { .. } => {}
-            What::AddMemo {} | What::Note { .. } => {}
+            What::AddMemo {} | What::Note { .. } | What::AddExplanation { .. } => {}
             What::AddCode { parent, .. } => ids.extend(parent),
             What::EditCode { code, set, replaces } => {
                 fields(code, replaces);
@@ -107,19 +153,46 @@ impl Change {
             What::EditMemo { memo: of, replaces, .. } => fields(of, replaces),
             What::DeleteMemo { memo: of, replaces } => fields(of, replaces),
             What::AddCoding { source, code, .. } => ids.extend([source, code]),
-            What::AddReading { source, .. } => ids.push(*source),
-            What::RemoveCoding { removes } | What::RemoveReading { removes } => ids.extend(removes),
+            What::AddReading { source, .. } | What::AddPuzzle { source, .. } => ids.push(*source),
+            What::EditExplanation { explanation: of, replaces, .. } => fields(of, replaces),
+            What::DeleteExplanation { explanation: of, replaces } => fields(of, replaces),
+            What::EditPuzzle { puzzle, set, replaces } => {
+                fields(puzzle, replaces);
+                ids.extend(set.get(&Field::Answer).and_then(explained_by));
+            }
+            What::AddRival { explanations } => ids.extend(explanations),
+            What::AddEvidence { explanation, source, .. } => ids.extend([explanation, source]),
+            What::RemoveCoding { .. }
+            | What::RemoveReading { .. }
+            | What::RemoveRival { .. }
+            | What::RemoveEvidence { .. }
+            | What::RemovePuzzle { .. } => ids.extend(self.removes()),
         }
         ids
     }
 
-    /// The code or memo whose versions this is about.
+    /// What this takes back, all made by the same person.
+    pub fn removes(&self) -> &[Id] {
+        match &self.what {
+            What::RemoveCoding { removes }
+            | What::RemoveReading { removes }
+            | What::RemoveRival { removes }
+            | What::RemoveEvidence { removes }
+            | What::RemovePuzzle { removes } => removes,
+            _ => &[],
+        }
+    }
+
+    /// The code, memo, explanation or puzzle whose versions this is about.
     pub fn edits(&self) -> Option<(Id, &Heads)> {
         match &self.what {
             What::EditCode { code: id, replaces, .. }
             | What::DeleteCode { code: id, replaces }
             | What::EditMemo { memo: id, replaces, .. }
-            | What::DeleteMemo { memo: id, replaces } => Some((*id, replaces)),
+            | What::DeleteMemo { memo: id, replaces }
+            | What::EditExplanation { explanation: id, replaces, .. }
+            | What::DeleteExplanation { explanation: id, replaces }
+            | What::EditPuzzle { puzzle: id, replaces, .. } => Some((*id, replaces)),
             _ => None,
         }
     }
@@ -135,13 +208,25 @@ impl Change {
                 _ => return None,
             }),
             What::AddMemo {} => MEMO_FIELDS.contains(&field).then(|| "".into()),
-            What::EditCode { set, .. } | What::EditMemo { set, .. } => set.get(&field).cloned(),
+            What::AddExplanation { statement } => match field {
+                Field::Statement => Some(statement.clone().into()),
+                Field::Status => Some(CONSIDERING.into()),
+                _ => None,
+            },
+            What::AddPuzzle { .. } => PUZZLE_FIELDS.contains(&field).then_some(Value::Null),
+            What::EditCode { set, .. }
+            | What::EditMemo { set, .. }
+            | What::EditExplanation { set, .. }
+            | What::EditPuzzle { set, .. } => set.get(&field).cloned(),
             _ => None,
         }
     }
 
     pub fn deletes(&self) -> bool {
-        matches!(self.what, What::DeleteCode { .. } | What::DeleteMemo { .. })
+        matches!(
+            self.what,
+            What::DeleteCode { .. } | What::DeleteMemo { .. } | What::DeleteExplanation { .. }
+        )
     }
 
     /// Rules that need nothing but the change itself.
@@ -177,7 +262,18 @@ impl Change {
             What::AddReading { start, end, text, .. } => {
                 start < end && !text.trim().is_empty() && is_text(text, MAX_FIELD)
             }
-            What::RemoveCoding { removes } | What::RemoveReading { removes } => in_order(removes),
+            What::RemoveCoding { .. }
+            | What::RemoveReading { .. }
+            | What::RemoveRival { .. }
+            | What::RemoveEvidence { .. }
+            | What::RemovePuzzle { .. } => in_order(self.removes()),
+            What::AddExplanation { statement } => is_statement(statement),
+            What::EditExplanation { set, replaces, .. } => fields(set, replaces, &EXPLANATION_FIELDS),
+            What::DeleteExplanation { replaces, .. } => all(replaces, &EXPLANATION_FIELDS),
+            What::AddRival { explanations } => in_order(explanations),
+            What::AddEvidence { start, end, why, .. } => start < end && is_text(why, MAX_FIELD),
+            What::AddPuzzle { start, end, text, .. } => start < end && is_statement(text),
+            What::EditPuzzle { set, replaces, .. } => fields(set, replaces, &PUZZLE_FIELDS),
             What::Note { text } => !text.trim().is_empty() && is_text(text, MAX_FIELD),
         };
         let person = matches!(self.what, What::AddPerson { .. });
@@ -194,6 +290,11 @@ pub(crate) fn as_id(value: &Value) -> Option<Id> {
     value.as_str()?.parse().ok()
 }
 
+/// The explanation that an answer to a puzzle names.
+pub(crate) fn explained_by(answer: &Value) -> Option<Id> {
+    answer.as_str()?.strip_prefix(EXPLAINED_BY)?.parse().ok()
+}
+
 fn valid(field: Field, value: &Value) -> bool {
     let text = |ok: &dyn Fn(&str) -> bool| value.as_str().is_some_and(ok);
     match field {
@@ -202,7 +303,24 @@ fn valid(field: Field, value: &Value) -> bool {
         Field::Text => text(&|t| is_text(t, MAX_MEMO)),
         Field::Colour => text(&valid_colour),
         Field::Parent => value.is_null() || as_id(value).is_some(),
+        Field::Statement => text(&is_statement),
+        Field::Status => text(&is_status),
+        Field::Answer => {
+            let names_one = |t: &str| t.starts_with(EXPLAINED_BY);
+            value.is_null()
+                || text(&|t| is_statement(t) && (!names_one(t) || explained_by(value).is_some()))
+        }
     }
+}
+
+fn is_statement(text: &str) -> bool {
+    is_text(text, MAX_FIELD) && !text.is_empty() && text.trim() == text
+}
+
+/// One of `STATUSES`, and on the lines below it why. A rejection always has a reason.
+fn is_status(text: &str) -> bool {
+    let (status, why) = text.split_once('\n').map_or((text, None), |(s, why)| (s, Some(why)));
+    STATUSES.contains(&status) && why.map_or(status != REJECTED, is_statement)
 }
 
 fn in_order(ids: &[Id]) -> bool {

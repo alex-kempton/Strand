@@ -1,0 +1,6 @@
+{"strand":4,"project":"bc6a1a47be0d65641f285e63ed78b3ecd62558e4ac15b9be76277e78e4e5862b","person":"e7a29f791491e4dd4337c68edabb55cb9008d42b1588aa4e68495fd0b1869444","device":"b656dfb261aa8cde","number":9,"previous":"8b9c013bea486fdb1b9a96c5e5b05eeecd8cfb5a3650ddf2637cb4918cbce9e0"}
+{"change":"add-explanation","statement":"Trust needs time","by":"e7a29f791491e4dd4337c68edabb55cb9008d42b1588aa4e68495fd0b1869444","on":"b656dfb261aa8cde","at":"2026-12-26T11:00:26.766573Z"}
+{"change":"add-explanation","statement":"Trust needs luck","by":"e7a29f791491e4dd4337c68edabb55cb9008d42b1588aa4e68495fd0b1869444","on":"b656dfb261aa8cde","at":"2026-12-26T11:00:26.768185Z"}
+{"change":"add-rival","explanations":["3b9fe910a5380797da64d1e9552b1c906050bd9722bce4d767b044c658b22e3c","dc4e3570254b5489083a202e68073f6b01ee2c09c35efb5062a8f80cf130d0c2"],"by":"e7a29f791491e4dd4337c68edabb55cb9008d42b1588aa4e68495fd0b1869444","on":"b656dfb261aa8cde","at":"2026-12-26T11:00:26.768205Z"}
+{"change":"add-puzzle","source":"57783427a54bc1d64c475b019d56a2d5223a5404ff1401f20b43249e9367503f","start":0,"end":7,"text":"Not even once?","by":"e7a29f791491e4dd4337c68edabb55cb9008d42b1588aa4e68495fd0b1869444","on":"b656dfb261aa8cde","at":"2026-12-26T11:00:26.769913Z"}
+{"changes":4,"sha256":"d5a2e06a2dd49832a74059b21f3de0e5ca6b487bbf8e978a941611e52c33c36e"}

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::change::{is_device, Change, What, FORMAT, MAX_SOURCE};
+use crate::change::{is_device, Change, What, FORMAT, MAX_SOURCE, OLDEST};
 use crate::error::{msg, Result};
 use crate::id::{is_hex, random_name, Id};
 use crate::store::{is_old_project, UsedFile, OLD_PROJECT};
@@ -84,10 +84,10 @@ pub(crate) fn read_share(bytes: &[u8]) -> std::result::Result<ShareFile, Unreada
     let mut lines = body[..end - 1].split('\n');
     let first = lines.next().unwrap_or_default();
     let header: Header = serde_json::from_str(first).map_err(|_| Newer)?;
-    if header.strand < FORMAT {
+    if header.strand < OLDEST {
         return Err(Older);
     }
-    if header.strand != FORMAT || serde_json::to_string(&header).ok().as_deref() != Some(first) {
+    if header.strand > FORMAT || serde_json::to_string(&header).ok().as_deref() != Some(first) {
         return Err(Newer);
     }
     let changes = lines

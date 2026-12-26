@@ -18,11 +18,11 @@ mod state;
 mod store;
 mod text;
 
-pub use change::{Field, Heads};
+pub use change::{Bearing, Field, Heads};
 pub use error::{Error, Result};
 pub use folder::{Found, Search};
 pub use freeze::normalise;
 pub use id::{random_name, Id};
 pub use model::*;
 pub use store::old_project;
-pub use project::{CodeEdit, Glance, MemoBefore, NewSource, Project};
+pub use project::{CodeEdit, ExplanationEdit, Glance, MemoBefore, NewSource, Project};

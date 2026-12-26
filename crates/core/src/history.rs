@@ -4,12 +4,13 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::change::{as_id, Change, Field, What};
+use crate::change::{as_id, explained_by, Bearing, Change, Field, What};
 use crate::id::Id;
 use crate::known::Known;
 use crate::model::HistoryEntry;
+use crate::state::beginning;
 
-/// Newest first. With `item`, only changes to that code or memo itself.
+/// Newest first. With `item`, only what happened to that item itself, evidence included.
 /// `earlier` are versions of memos from before they were shared.
 pub(crate) fn history(
     known: &Known,
@@ -39,13 +40,13 @@ pub(crate) fn history(
         let about = change.edits().map_or(id, |(of, _)| of);
         // The name something had at the time.
         let message = told.tell(change);
-        for field in [Field::Name, Field::Title] {
+        for field in [Field::Name, Field::Title, Field::Statement] {
             if let Some(Value::String(name)) = change.value(field) {
-                told.names.insert(about, name);
+                told.names.insert(about, beginning(&name));
             }
         }
         let Some(mut message) = message else { continue };
-        if item.is_some_and(|item| item != about) {
+        if item.is_some_and(|item| item != about && !told.is_about(change, item)) {
             continue;
         }
         if known.is_private(id) || !shared.contains(&id) {
@@ -65,6 +66,19 @@ struct Teller<'a> {
 }
 
 impl Teller<'_> {
+    /// Whether this adds something to `item`, or takes it back.
+    fn is_about(&self, change: &Change, item: Id) -> bool {
+        match &change.what {
+            What::AddEvidence { explanation, .. } => *explanation == item,
+            What::AddRival { explanations } => explanations.contains(&item),
+            What::RemoveEvidence { removes } | What::RemoveRival { removes } => {
+                removes.iter().filter_map(|id| self.all.get(id)).any(|c| self.is_about(c, item))
+            }
+            What::EditPuzzle { set, .. } => set.get(&Field::Answer).and_then(explained_by) == Some(item),
+            _ => false,
+        }
+    }
+
     fn person(&self, id: Id) -> String {
         match self.all.get(&id).map(|c| &c.what) {
             Some(What::AddPerson { name }) => name.clone(),
@@ -140,7 +154,73 @@ impl Teller<'_> {
                 _ => "Removed an annotation".into(),
             },
             What::Note { text } => format!("Shared with a note: {text}"),
+            What::AddExplanation { statement } => {
+                format!("Added the explanation \u{201c}{statement}\u{201d}")
+            }
+            What::EditExplanation { explanation, set, .. } => {
+                let what: Vec<String> =
+                    set.iter().map(|(field, value)| self.edit(change, *field, value)).collect();
+                format!("Explanation \u{201c}{}\u{201d}: {}", self.name(explanation), what.join(", "))
+            }
+            What::DeleteExplanation { explanation, .. } => {
+                format!("Deleted the explanation \u{201c}{}\u{201d}", self.name(explanation))
+            }
+            What::AddRival { explanations: [one, other] } => format!(
+                "Put \u{201c}{}\u{201d} and \u{201c}{}\u{201d} side by side as rivals",
+                self.name(one),
+                self.name(other)
+            ),
+            What::RemoveRival { removes } => match self.first(removes) {
+                Some(What::AddRival { explanations: [one, other] }) => format!(
+                    "No longer treats \u{201c}{}\u{201d} and \u{201c}{}\u{201d} as rivals",
+                    self.name(one),
+                    self.name(other)
+                ),
+                _ => "Took two rival explanations apart".into(),
+            },
+            What::AddEvidence { explanation, source, bearing, why, .. } => {
+                let bears = match bearing {
+                    Bearing::Supports => "that supports",
+                    Bearing::Challenges => "that challenges",
+                    Bearing::Unsure => "that may bear on",
+                };
+                let why = if why.is_empty() { String::new() } else { format!(": {why}") };
+                format!(
+                    "Added a passage in \u{201c}{}\u{201d} {bears} \u{201c}{}\u{201d}{why}",
+                    self.source(source),
+                    self.name(explanation)
+                )
+            }
+            What::RemoveEvidence { removes } => match self.first(removes) {
+                Some(What::AddEvidence { explanation, source, .. }) => format!(
+                    "Removed a passage in \u{201c}{}\u{201d} from \u{201c}{}\u{201d}",
+                    self.source(source),
+                    self.name(explanation)
+                ),
+                _ => "Removed a passage from an explanation".into(),
+            },
+            What::AddPuzzle { source, text, .. } => {
+                format!("Was puzzled by a passage in \u{201c}{}\u{201d}: {text}", self.source(source))
+            }
+            What::EditPuzzle { puzzle, set, .. } => {
+                let answer = set.get(&Field::Answer).unwrap_or(&Value::Null);
+                format!("Puzzle \u{201c}{}\u{201d}: {}", self.puzzle(puzzle), self.edit(change, Field::Answer, answer))
+            }
+            What::RemovePuzzle { removes } => {
+                format!("Removed the puzzle \u{201c}{}\u{201d}", self.puzzle(&removes[0]))
+            }
         })
+    }
+
+    fn first(&self, ids: &[Id]) -> Option<&What> {
+        self.all.get(ids.first()?).map(|c| &c.what)
+    }
+
+    fn puzzle(&self, id: &Id) -> String {
+        match self.first(&[*id]) {
+            Some(What::AddPuzzle { text, .. }) => beginning(text),
+            _ => "Untitled".into(),
+        }
     }
 
     fn edit(&self, change: &Change, field: Field, value: &Value) -> String {
@@ -159,6 +239,9 @@ impl Teller<'_> {
             Field::Parent => "place in the tree",
             Field::Title => "title",
             Field::Text => "text",
+            Field::Statement => "wording",
+            Field::Status => "view of it",
+            Field::Answer => "answer",
         };
         let whose = |id: &Id| {
             let by = self.all.get(id).and_then(|c| c.by);
@@ -189,6 +272,21 @@ impl Teller<'_> {
                 format!("moved it under \u{201c}{}\u{201d}", self.name(&parent))
             }
             Field::Text => EDITED.into(),
+            Field::Statement => format!("reworded it as \u{201c}{text}\u{201d}"),
+            Field::Status => {
+                let (status, why) = text.split_once('\n').unwrap_or((text, ""));
+                let status = match status {
+                    "considering" => "went back to considering it",
+                    "holding" => "it holds for now",
+                    _ => "rejected it",
+                };
+                if why.is_empty() { status.into() } else { format!("{status}: {why}") }
+            }
+            Field::Answer => match explained_by(value) {
+                Some(id) => format!("explained by \u{201c}{}\u{201d}", self.name(&id)),
+                None if value.is_null() => "opened it again".into(),
+                None => format!("closed it: {text}"),
+            },
         }
     }
 }
