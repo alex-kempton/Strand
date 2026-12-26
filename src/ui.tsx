@@ -76,3 +76,12 @@ export const changes = (n: number) => (n === 1 ? "1 change" : `${n} changes`);
 export function when(time: string): string {
   return new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
+
+/** A date without a time, as `2027-01-08`. */
+export const day = (date: string) => new Date(`${date}T12:00`).toLocaleDateString(undefined, { dateStyle: "medium" });
+
+/** Today here, as `2027-01-08`. */
+export function today(): string {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}

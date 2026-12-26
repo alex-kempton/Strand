@@ -1,22 +1,20 @@
-// Links between memos and everything else. They live in a memo's text as
+// Links between interpretations and everything else. They live in the text as
 // ordinary Markdown links, so nothing else has to be stored or merged. Links to
-// memos never hold a title, because the memo may be private:
+// interpretations never hold a title, because they may be private:
 //   [Trust](strand:code/<id>)
-//   [memo](strand:memo/<id>)
-//   [Trust needs time](strand:explanation/<id>), and the same for puzzles
+//   [interpretation](strand:interpretation/<id>)
 //   [Interview 1, p. 2](strand:passage/<source>/<start>-<end>)
 
-import type { Memo, Snapshot, Source } from "./api";
-import { heading } from "./explain";
+import type { Interpretation, Snapshot, Source } from "./api";
 
-/** Everything with a name that a memo can link to. */
-export type Named = "code" | "source" | "memo" | "explanation" | "puzzle";
+/** Everything with a name that a text can link to. */
+export type Named = "code" | "source" | "interpretation";
 export type Target =
   | { kind: Named; id: string }
   | { kind: "passage"; id: string; start: number; end: number };
 
 export interface Link {
-  /** Where the whole link is in the memo's text, in UTF-16 units. */
+  /** Where the whole link is in the text, in UTF-16 units. */
   from: number;
   to: number;
   label: string;
@@ -25,7 +23,7 @@ export interface Link {
 
 const ID = "[0-9a-f]{64}";
 const LINK = new RegExp(
-  `\\[([^\\[\\]\\n]*)\\]\\(strand:(?:(code|source|memo|explanation|puzzle)/(${ID})|passage/(${ID})/(\\d{1,9})-(\\d{1,9}))\\)`,
+  `\\[([^\\[\\]\\n]*)\\]\\(strand:(?:(code|source|interpretation)/(${ID})|passage/(${ID})/(\\d{1,9})-(\\d{1,9}))\\)`,
   "g",
 );
 
@@ -46,7 +44,7 @@ export function writeLink(label: string, target: Target): string {
       ? `passage/${target.id}/${target.start}-${target.end}`
       : `${target.kind}/${target.id}`;
   // Brackets would end the link early.
-  const safe = (target.kind === "memo" ? "memo" : label).replace(/\[/g, "(").replace(/\]/g, ")").replace(/\s+/g, " ").trim();
+  const safe = (target.kind === "interpretation" ? "interpretation" : label).replace(/\[/g, "(").replace(/\]/g, ")").replace(/\s+/g, " ").trim();
   return `[${safe}](strand:${where})`;
 }
 
@@ -73,9 +71,9 @@ export function quoteBlock(
   return `${lines.join("\n")}\n> ${link}`;
 }
 
-/** Add a block to the end of a memo. */
-export function addBlock(memo: string, block: string): string {
-  const before = memo.trimEnd();
+/** Add a block to the end of a text. */
+export function addBlock(text: string, block: string): string {
+  const before = text.trimEnd();
   return `${before}${before ? "\n\n" : ""}${block}\n\n`;
 }
 
@@ -104,7 +102,7 @@ export function insertBlock(text: string, at: number, block: string) {
   return { from, insert, cursor: from + lead.length + block.length + 2 };
 }
 
-export type Names = Pick<Snapshot, "codes" | "sources" | "memos" | "explanations" | "puzzles">;
+export type Names = Pick<Snapshot, "codes" | "sources" | "interpretations">;
 
 /** What a link points at now, or `null` if it isn't here. */
 export function describe(target: Target, names: Names): { label: string; colour?: string } | null {
@@ -113,17 +111,9 @@ export function describe(target: Target, names: Names): { label: string; colour?
       const code = names.codes.find((c) => c.id === target.id);
       return code ? { label: code.name, colour: code.colour } : null;
     }
-    case "memo": {
-      const memo = names.memos.find((m) => m.id === target.id);
-      return memo ? { label: memo.title } : null;
-    }
-    case "explanation": {
-      const explanation = names.explanations.find((e) => e.id === target.id);
-      return explanation ? { label: heading(explanation.statement) } : null;
-    }
-    case "puzzle": {
-      const puzzle = names.puzzles.find((p) => p.id === target.id);
-      return puzzle ? { label: heading(puzzle.text) } : null;
+    case "interpretation": {
+      const interpretation = names.interpretations.find((i) => i.id === target.id);
+      return interpretation ? { label: interpretation.title } : null;
     }
     case "source": {
       const source = names.sources.find((s) => s.id === target.id);
@@ -137,27 +127,27 @@ export function describe(target: Target, names: Names): { label: string; colour?
   }
 }
 
-/** Memos that link to something. Quoting a passage mentions its source too. */
-export function mentionedIn(memos: Memo[], kind: Named, id: string): Memo[] {
-  return memos.filter((memo) =>
-    findLinks(memo.text).some(
+/** Interpretations that link to something. Quoting a passage mentions its source too. */
+export function mentionedIn(all: Interpretation[], kind: Named, id: string): Interpretation[] {
+  return all.filter((i) =>
+    findLinks(i.text).some(
       ({ target: t }) => t.id === id && (t.kind === kind || (kind === "source" && t.kind === "passage")),
     ),
   );
 }
 
 export interface Quoted {
-  memo: Memo;
+  by: Interpretation;
   start: number;
   end: number;
 }
 
-/** Passages of a source that memos quote. */
-export function quotedPassages(memos: Memo[], source: Source): Quoted[] {
-  return memos.flatMap((memo) =>
-    findLinks(memo.text).flatMap(({ target: t }) =>
+/** Passages of a source that interpretations quote. */
+export function quotedPassages(all: Interpretation[], source: Source): Quoted[] {
+  return all.flatMap((by) =>
+    findLinks(by.text).flatMap(({ target: t }) =>
       t.kind === "passage" && t.id === source.id && t.start < t.end && t.end <= source.length
-        ? [{ memo, start: t.start, end: t.end }]
+        ? [{ by, start: t.start, end: t.end }]
         : [],
     ),
   );

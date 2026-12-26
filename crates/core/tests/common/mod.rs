@@ -31,6 +31,19 @@ pub fn page(title: &str, text: &str) -> NewSource {
     NewSource { title: title.into(), pages: vec![text.into()], extractor: "test".into() }
 }
 
+pub fn as_shown(i: &Interpretation) -> InterpretationEdit {
+    InterpretationEdit {
+        order: i.order.clone(),
+        title: i.title.clone(),
+        text: i.text.clone(),
+        status: i.status.clone(),
+    }
+}
+
+pub fn note(title: &str, text: &str) -> NoteText {
+    NoteText { title: title.into(), date: "2027-01-08".into(), place: "The clinic".into(), text: text.into() }
+}
+
 impl Person {
     pub fn share(&mut self) -> usize {
         self.project.share("").unwrap()
@@ -47,27 +60,20 @@ impl Person {
     pub fn code(&self, id: Id) -> Code {
         self.state().codes.iter().find(|c| c.id == id).expect("code exists").clone()
     }
-    pub fn explanation(&self, id: Id) -> Explanation {
-        self.state().thinking.explanations.iter().find(|e| e.id == id).expect("explanation exists").clone()
+    pub fn idea(&self, id: Id) -> Interpretation {
+        self.state().interpretations.iter().find(|i| i.id == id).expect("interpretation exists").clone()
     }
-    pub fn puzzle(&self, id: Id) -> Puzzle {
-        self.state().thinking.puzzles.iter().find(|p| p.id == id).expect("puzzle exists").clone()
+    pub fn think(&mut self, title: &str, text: &str, private: bool) -> Id {
+        self.project.add_interpretation("first", title, text, private, None).unwrap()
     }
-    /// Change an explanation from what is shown now.
-    pub fn explain(&mut self, id: Id, change: impl FnOnce(&mut ExplanationEdit)) -> Result<()> {
-        let now = self.explanation(id);
-        let before = ExplanationEdit { statement: now.statement, status: now.status };
+    /// Change an interpretation from what is shown now.
+    pub fn rethink(&mut self, id: Id, change: impl FnOnce(&mut InterpretationEdit)) -> Result<Heads> {
+        let now = self.idea(id);
+        let before = as_shown(&now);
         let mut after = before.clone();
         change(&mut after);
         let heads = self.one_version(id, now.heads);
-        self.project.update_explanation(id, after, &before, &heads)
-    }
-    pub fn answer(&mut self, id: Id, answer: Option<&str>) -> Result<()> {
-        let heads = self.one_version(id, self.puzzle(id).heads);
-        self.project.answer_puzzle(id, answer, &heads)
-    }
-    pub fn memo(&self, id: Id) -> Memo {
-        self.state().memos.iter().find(|m| m.id == id).expect("memo exists").clone()
+        self.project.update_interpretation(id, after, &before, &heads)
     }
     /// Change a code from what is shown now.
     pub fn edit(&mut self, id: Id, change: impl FnOnce(&mut CodeEdit)) {
@@ -87,7 +93,7 @@ impl Person {
         self.edit(id, |c| c.definition = definition.into());
     }
     pub fn write(&mut self, id: Id, text: &str) {
-        let mut now = self.memo(id);
+        let mut now = self.idea(id);
         now.heads = self.one_version(id, now.heads);
         self.write_from(&now, text);
     }
@@ -98,13 +104,10 @@ impl Person {
         }
         heads
     }
-    pub fn write_from(&mut self, before: &Memo, text: &str) {
-        let seen = MemoBefore {
-            title: before.title.clone(),
-            text: before.text.clone(),
-            heads: before.heads.clone(),
-        };
-        self.project.update_memo(before.id, &before.title, text, &seen).unwrap();
+    pub fn write_from(&mut self, before: &Interpretation, text: &str) {
+        let seen = as_shown(before);
+        let after = InterpretationEdit { text: text.into(), ..seen.clone() };
+        self.project.update_interpretation(before.id, after, &seen, &before.heads).unwrap();
     }
     /// Choose the version that says `value`.
     pub fn choose(&mut self, value: &str) {

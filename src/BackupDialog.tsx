@@ -39,7 +39,7 @@ export function BackupDialog(props: { snap: Snapshot; choosePlace: boolean; onCl
         }}
       >
         <p>
-          One file with everything, including the PDFs, your private memos and work you haven't shared. Anyone who
+          One file with everything, including the PDFs, your private interpretations, unfinished field notes and work you haven't shared. Anyone who
           has the file can read all of it, so store it where your data agreements allow.
         </p>
         {props.choosePlace && (

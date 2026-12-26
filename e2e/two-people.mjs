@@ -203,9 +203,13 @@ class Person {
     const actions = [...text].flatMap((value) => [{ type: "keyDown", value }, { type: "keyUp", value }]);
     await this.call("POST", "/actions", { actions: [{ type: "key", id: "keys", actions }] });
   }
-  /** Continue the open memo by clicking in the space below its text. */
+  /** Continue the open interpretation at its end. */
   async write(text) {
-    await this.click("#memo-text");
+    await this.click("#writing .cm-line");
+    const key = (type, value) => ({ type, value });
+    await this.call("POST", "/actions", {
+      actions: [{ type: "key", id: "keys", actions: [key("keyDown", "\uE009"), key("keyDown", "\uE010"), key("keyUp", "\uE010"), key("keyUp", "\uE009")] }],
+    });
     await this.press(text);
   }
   /** Whether something can be seen, rather than being covered or scrolled away. */
@@ -257,8 +261,8 @@ const inFolder = (p) =>
     .filter((f) => f.isFile())
     .map((f) => readFileSync(join(f.parentPath, f.name), "utf8"))
     .join("\n");
-const memoText = (p) =>
-  p.run(`return [...document.querySelectorAll("#memo-text .cm-line")].map((l) => l.innerText.replace(/[\\n\\u200b]/g, "")).join("\\n")`);
+const textOf = (p) =>
+  p.run(`return [...document.querySelectorAll("#writing .cm-line")].map((l) => l.innerText.replace(/[\\n\\u200b]/g, "")).join("\\n")`);
 
 try {
   const pdf = join(dir, "Interview 1.pdf");
@@ -361,7 +365,7 @@ try {
   assert(await ben.run("return document.querySelector('#project-list').hidden"));
   // Across pages, without the header in between.
   await ben.touchSelect("what would happen. Patient Experience Study 2 Interviewer: And later on?");
-  await ben.click(".write-reading");
+  await ben.click(".as-first");
   await ben.find("aside q", "what would happen.\nInterviewer: And later on?");
   await ben.click(".close-details");
   await ben.touchSelect("nobody ex-plained what would happen");
@@ -424,20 +428,21 @@ try {
   const buttons = await ana.run("return document.querySelectorAll('aside li button').length");
   assert.equal(buttons, 1);
 
-  // Ana adds a page that is turned on its side, and starts a memo.
+  // Ana adds a page that is turned on its side, and starts to interpret.
   await ana.addPdf(notes);
   await ana.code("closed", "Barriers");
 
-  await ana.click("[aria-label='Add a memo']");
-  await ana.type("[aria-label=Title]", "What is trust?", { clear: true });
-  await ana.type("#memo-text", "First idea.\uE007\uE007Second idea.");
+  await ana.click("[aria-label='Add a second order interpretation']");
+  await ana.type("#new-interpretation", "What is trust?");
+  await ana.click("#add-interpretation");
+  await ana.type("#writing", "First idea.\uE007\uE007Second idea.");
   // Straight to sharing, without waiting for it to save itself.
   await ana.share();
   await carry(ana, ben);
-  await ben.open(".memos button", "What is trust?");
-  await ben.find("#memo-text", "Second idea.");
-  assert.equal((await memoText(ben)).trim(), "First idea.\n\nSecond idea.");
-  await ben.find(".privacy", "can't be made private again");
+  await ben.open(".order button", "What is trust?");
+  await ben.find("#writing", "Second idea.");
+  assert.equal((await textOf(ben)).trim(), "First idea.\n\nSecond idea.");
+  await ben.find(".privacy", "can read and edit it");
 
   // Both change the same paragraph. Ben is still typing when Ana's arrives.
   await ana.write(" Ana adds this.");
@@ -446,40 +451,40 @@ try {
   await carry(ana, ben);
   await ben.find("#versions", "2 versions");
   await ben.press(" And more.");
-  await ben.find(".memo-view [role=status]", "Saved");
-  await ben.find("#memo-text", "Ben adds that. And more.");
+  await ben.find(".interpretation [role=status]", "Saved");
+  await ben.find("#writing", "Ben adds that. And more.");
   await ben.click("#versions [role=tab]", "Ana");
-  await ben.find("#memo-text", "Ana adds this.");
-  await ben.shot("11-memo-versions");
+  await ben.find("#writing", "Ana adds this.");
+  await ben.shot("11-versions");
   await ben.click("#keep-all");
-  await ben.find(".memo-view:not(:has(#versions))");
+  await ben.find(".interpretation:not(:has(#versions))");
   await ben.share();
   await carry(ben, ana);
   for (const p of [ana, ben]) {
-    await p.find("#memo-text", "Ana adds this.");
-    await p.find("#memo-text", "Ben adds that. And more.");
+    await p.find("#writing", "Ana adds this.");
+    await p.find("#writing", "Ben adds that. And more.");
   }
   await ana.click("button", "Show history");
   await ana.find(".history", "combined Ana's and their own text");
-  await ana.shot("12-memo");
+  await ana.shot("12-combined");
 
-  // Ana keeps a memo private, and links to it from the shared one.
-  await ana.click("[aria-label='Add a memo']");
-  await ana.find(".memos button[aria-current]", "Untitled memo");
-  await ana.type("[aria-label=Title]", "Doubts about Ben", { clear: true });
-  await ana.type("#memo-text", "Are they too quick?");
+  // Ana keeps an interpretation private, and links to it from the shared one.
+  await ana.click("[aria-label='Add a first order interpretation']");
+  await ana.type("#new-interpretation", "Doubts about Ben\uE007Are they too quick?");
+  await ana.click("#add-interpretation");
+  await ana.find("#writing", "Are they too quick?");
   await ana.click("#private");
-  await ana.find(".privacy", "Only on this computer");
-  await ana.find(".memos button", "private");
+  await ana.find(".privacy", "only on this computer");
+  await ana.find(".order button", "private");
   await ana.shot("21-private");
-  await ana.open(".memos button", "What is trust?");
-  await ana.find(".memos button[aria-current]", "What is trust?");
+  await ana.open(".order button", "What is trust?");
+  await ana.find(".order button[aria-current]", "What is trust?");
   await ana.write("\uE007\uE007See [[Doubts");
   await ana.find(".cm-tooltip-autocomplete li", "Doubts about Ben");
   await sleep(200);
   await ana.press("\uE007");
-  await ana.find(".chip.memo", "Doubts about Ben");
-  await ana.find(".memo-view [role=status]", "Saved");
+  await ana.find(".chip.interpretation", "Doubts about Ben");
+  await ana.find(".interpretation [role=status]", "Saved");
 
   // Ana links to a code while writing, by typing.
   await ana.write("\uE007\uE007Compare [[Barr");
@@ -488,7 +493,7 @@ try {
   await sleep(200);
   await ana.press("\uE007");
   await ana.find(".chip.code", "Barriers");
-  assert.match(await ana.text("#memo-text"), /Compare Barriers/);
+  assert.match(await ana.text("#writing"), /Compare Barriers/);
 
   // She quotes an uncoded passage, and follows the links both ways.
   await ana.open(".sources button", "Interview 1");
@@ -501,29 +506,29 @@ try {
   await ana.click("mark.quoted");
   await ana.find("aside .quoted-in", "What is trust?");
   await ana.shot("15-quoted");
-  await ana.click(".toast button", "Open memo");
+  await ana.click(".toast button", "Open");
   await ana.find(".quote-line", "one nurse who listened");
-  await ana.shot("16-memo");
+  await ana.shot("16-writing");
   await ana.click(".chip.passage", "Interview 1, p. 2");
   await ana.find("mark.quoted[aria-pressed=true]", "one nurse who listened");
   await ana.open(".codes button", "Barriers");
   await ana.click(".mentioned button", "What is trust?");
 
-  // A renamed code shows its new name in the memo.
+  // A renamed code shows its new name in the text.
   await ana.click(".chip.code", "Barriers");
   await ana.type(".code-view .code-name", "Closed doors", { clear: true });
   await ana.click("#save-code");
   await ana.find("#save-code:disabled");
-  await ana.open(".memos button", "What is trust?");
+  await ana.open(".order button", "What is trust?");
   await ana.find(".chip.code", "Closed doors");
 
-  // The source opens beside the memo, and quotes land where she is writing.
+  // The source opens beside it, and quotes land where she is writing.
   await ana.click(".chip.passage", "Interview 1, p. 2");
   await ana.find("main.split .text", "I started to trust her");
   await ana.write("\uE007\uE007Being heard comes first.\uE007");
   // An empty line just started survives saving by itself.
-  await ana.find(".memo-view [role=status]", "Saving");
-  await ana.find(".memo-view [role=status]", "Saved");
+  await ana.find(".interpretation [role=status]", "Saving");
+  await ana.find(".interpretation [role=status]", "Saved");
   await ana.press("Then trust follows.");
   await ana.select("could ask questions");
   await ana.click(".picker .switch", "Quote beside");
@@ -531,146 +536,195 @@ try {
   await ana.press("But is asking the same as trusting?");
   await ana.find("mark.quoted", "could ask questions");
   assert.match(
-    await memoText(ana),
-    /first\.\nThen trust follows\.\n\ncould ask questions\nInterview 1, p\. 2\n\nBut is asking the same as trusting\?\n/,
+    await textOf(ana),
+    /first\.\nThen trust follows\.\n\ncould ask questions\nInterview 1, p\. 2\n\nBut is asking the same as trusting\?$/,
   );
 
-  // She reads a passage, returns to it, and both readings stay.
+  // She says what a passage means to the person who said it, and then returns to it.
   await ana.select("should not depend on luck");
-  await ana.click(".write-reading");
-  await ana.type("#reading", "She is asking for a rule.");
-  await ana.click("#add-reading");
-  await ana.find(".readings li", "She is asking for a rule.");
+  await ana.click(".as-first");
+  await ana.type("#interpret", "Care should be a rule.\uE007She is asking for one.");
+  await ana.click("#add-evidence:not(:disabled)");
+  await ana.find(".interpreted li", "Care should be a rule.");
   await ana.click(".close-details");
-  await ana.click("mark.read", "should not depend on luck");
-  await ana.type("#reading", "Or perhaps she is thanking that one nurse.");
-  await ana.click("#add-reading");
-  await ana.find(".readings li:nth-child(2)", "thanking");
+  await ana.click("mark.bears", "should not depend on luck");
+  await ana.click("#as-first");
+  await ana.type("#interpret", "She is thanking that one nurse.");
+  await ana.click("#add-evidence:not(:disabled)");
+  await ana.find(".interpreted li:nth-child(2)", "thanking");
   await sleep(200);
   assert(await ana.visible(".text .focus"), "Ana can see the passage she is reading");
   await ana.shot("18-beside");
-  await ana.click("#close-memo");
-  await ana.find("main:not(.split) .readings li:nth-child(2)", "thanking");
-  await ana.shot("19-readings");
+  await ana.click("#close-writing");
+  await ana.find("main:not(.split) .interpreted li:nth-child(2)", "thanking");
+  await ana.shot("19-passage");
 
   // Ben sees the quote and the link too, by touch-sized screen.
   await ana.share();
   await carry(ana, ben);
   await ben.find(".chip.code", "Closed doors");
-  // The private memo stayed with Ana, title and all.
-  await ben.find(".chip.memo", "private memo");
+  // The private one stayed with Ana, title and all.
+  await ben.find(".chip.interpretation", "private interpretation");
   assert(!inFolder(ben).includes("Doubts"));
   assert(!inFolder(ben).includes("too quick"));
-  await ben.shot("17-memo-narrow");
+  await ben.shot("17-writing-narrow");
   await ben.click(".chip.passage");
   await ben.find("main.split mark.quoted", "one nurse who listened");
 
-  // His own reading joins hers.
+  // He challenges hers, and it joins what she has.
   await ben.click(".close-details");
-  await ben.click("mark.read", "should not depend on luck");
-  await ben.find(".readings li", "She is asking for a rule.");
-  await ben.type("#reading", "I hear anger here.");
-  await ben.click("#add-reading");
-  await ben.find(".readings li:nth-child(3)", "Ben");
+  await ben.click("mark.bears", "should not depend on luck");
+  await ben.click("#as-first");
+  await ben.choose("#interpret-as", "Care should be a rule.");
+  await ben.find("#add-evidence:disabled");
+  await ben.click(".interpret-form label", "challenges it");
+  await ben.type("#evidence-why", "I hear anger here.");
+  await ben.click("#add-evidence:not(:disabled)");
+  await ben.find(".interpreted li:nth-child(3)", "Ben");
   await sleep(200);
   assert(await ben.visible(".text .focus"), "Ben can see the passage he is reading");
   await ben.shot("20-beside-narrow");
   await ben.share();
   await carry(ben, ana);
-  await ana.find(".readings li:nth-child(3)", "I hear anger here.");
+  await ana.find(".interpreted li:nth-child(3)", "I hear anger here.");
 
   // Ana writes down what she thinks is going on, starting from a passage.
-  await ana.select("I never felt safe there.");
-  await ana.click(".as-evidence");
-  await ana.find("#add-evidence:disabled");
-  await ana.type("#evidence-statement", "Trust needs time.");
-  await ana.click(".evidence-form label", "supports it");
-  await ana.type("#evidence-why", "It was the first week");
-  await ana.click("#add-evidence:not(:disabled)");
-  await ana.find(".evidence-here li", "Trust needs time.");
-  await ana.find("mark.bears", "I never");
   await ana.click(".paper h1");
-  // And what doesn't fit it.
-  await ana.select("should not depend on luck");
-  await ana.click(".as-puzzle");
-  await ana.type("#puzzle", "Why luck, if it was time?");
-  await ana.click("#add-puzzle");
-  await ana.find("aside .puzzle.open", "Why luck");
-  await ana.shot("25-passage");
-  await ana.open(".explanations button", "Trust needs time.");
-  await ana.find(".puzzle-list button", "Why luck");
-  await ana.find(".explanation-view .hint", "Nothing challenges this yet");
+  await ana.select("I never felt safe there.");
+  await ana.click(".as-second");
+  await ana.find("#add-evidence:disabled");
+  await ana.type("#interpret", "Trust needs time.");
+  await ana.type("#evidence-why", "It was the first week");
+  await ana.shot("25-interpret");
+  await ana.click("#add-evidence:not(:disabled)");
+  await ana.find("mark.bears", "I never");
+  await ana.open(".order.second button", "Trust needs time.");
+  await ana.find(".interpretation .hint", "Nothing challenges this yet");
   await ana.share();
   await carry(ana, ben);
 
   // Ben finds a challenge, by touch, and writes a rival.
   await ben.click(".close-details");
   await ben.touchSelect("one nurse who listened");
-  await ben.click(".as-evidence");
-  await ben.click(".evidence-form label", "challenges it");
+  await ben.click(".as-second");
+  await ben.choose("#interpret-as", "Trust needs time.");
+  await ben.click(".interpret-form label", "challenges it");
   await ben.type("#evidence-why", "It took one person, not time");
-  await ben.shot("26-evidence-narrow");
+  await ben.shot("26-interpret-narrow");
   await ben.click("#add-evidence:not(:disabled)");
-  await ben.click(".evidence-here .link", "Trust needs time.");
+  await ben.click(".interpreted .link", "Trust needs time.");
   await ben.click("#add-rival");
-  await ben.type("#new-statement", "Trust needs one person who listens.");
-  await ben.click("#add-explanation");
+  await ben.type("#new-interpretation", "Trust needs one person who listens.");
+  await ben.click("#add-interpretation");
   await ben.find(".rival h2", "one person who listens");
   // Both change their view of it, differently.
-  await ben.click(".choices label", "Rejected");
-  await ben.find("#save-explanation:disabled");
-  await ben.click(".choices label", "Considering");
+  await ben.click(".standing label", "Rejected");
+  await ben.find("#save-status:disabled");
+  await ben.click(".standing label", "Considering");
   await ben.type("#status-why", "One nurse was enough");
   // A reason that was typed first stays.
-  await ben.click(".choices label", "Rejected");
-  await ben.click("#save-explanation:not(:disabled)");
-  await ben.find("#save-explanation:disabled");
-  await ana.click(".choices label", "Holding for now");
-  await ana.click("#save-explanation:not(:disabled)");
-  await ana.find(".explanations .tag", "holding");
+  await ben.click(".standing label", "Rejected");
+  await ben.click("#save-status:not(:disabled)");
+  await ben.find("#save-status:disabled");
+  await ana.click(".standing label", "Holding for now");
+  await ana.click("#save-status:not(:disabled)");
+  await ana.find(".order .tag", "holding");
   await ana.share();
   await ben.share();
   await carry(ana, ben);
   await carry(ben, ana);
-  await ana.find(".explanation-view .challenges", "It took one person, not time");
+  await ana.find(".interpretation .challenges", "It took one person, not time");
   await ana.find(".rival h2", "one person who listens");
-  await ana.shot("27-explanation");
+  await ana.shot("27-interpretation");
   await ana.click(".conflict .option", "Rejected: One nurse was enough");
   await ana.click(".conflict .decide:not(:disabled)");
-  await ana.find(".explanations .rejected", "Trust needs time.");
+  await ana.find(".order .rejected", "Trust needs time.");
   // What is below moves up when the choice is gone.
-  await ana.find(".explanation-view:not(:has(.conflict))");
+  await ana.find(".interpretation:not(:has(.conflict))");
   await sleep(300);
-  await ana.click("button", "Show its story");
+  await ana.click("button", "Show history");
   await ana.find(".history", "kept Ben's view of it over their own");
 
-  // The puzzle is closed with the rival, and evidence leads back to its place.
-  await ana.click(".puzzle-list button", "Why luck");
-  await ana.find("mark.puzzling[aria-pressed=true]", "should not depend on luck");
-  await ana.click("aside .close-this");
-  await ana.choose("#puzzle-answer", "one person who listens");
-  await ana.click("#close-puzzle:not(:disabled)");
-  await ana.find("aside .puzzle:not(.open)", "Explained by");
-  await ana.find("nav summary", "Closed");
-  await ana.click(".explanations button", "one person who listens");
-  await ana.find(".links button", "Why luck");
+  // Passages lead back to their place, and what is typed just before a change of order stays.
+  await ana.click(".order button", "one person who listens");
+  await ana.write("As she says herself.");
+  await ana.click("#order-first");
+  await ana.find(".order.first button", "one person who listens");
+  await ana.find("#writing", "As she says herself.");
+  await ana.click("#order-second");
+  await ana.find(".order.second button", "one person who listens");
+  await ana.click(".standing label", "Open question");
+  await ana.click("#save-status:not(:disabled)");
+  await ana.find(".order .question", "one person who listens");
   await ana.click(".rival .challenges .passages button", "one nurse who listened");
   await ana.find("mark.bears[aria-pressed=true]", "one nurse who listened");
-  // A memo can link to both.
-  await ana.open(".memos button", "What is trust?");
+  await ana.click("#close-writing");
+  // They can link to each other.
+  await ana.open(".order button", "What is trust?");
   await ana.write("\uE007\uE007So [[one person");
   await ana.find(".cm-tooltip-autocomplete li", "one person who listens");
   await sleep(200);
   await ana.press("\uE007");
-  await ana.click(".chip.explanation", "one person who listens");
-  await ana.find(".explanation-view .mentioned", "What is trust?");
+  await ana.click(".chip.interpretation", "one person who listens");
+  await ana.find(".interpretation .mentioned", "What is trust?");
   await ana.shot("28-rival");
   await ana.share();
   await carry(ana, ben);
   // Ben sees that it was settled his way.
-  await ben.find(".explanation-view:not(:has(.conflict)) h3", "Challenges");
-  await ben.find(".explanation-view label", "Why do you reject it?");
-  await ben.shot("29-explanation-narrow");
+  await ben.find(".interpretation:not(:has(.conflict)) h3", "Challenges");
+  assert.equal(await ben.run("return document.querySelector('.standing input:checked').value"), "rejected");
+  await ben.shot("29-interpretation-narrow");
+
+  // Ben writes a field note. Until it is finished, nobody else gets any of it.
+  await ben.open("[aria-label='Write a field note']");
+  await ben.find("#finish-note:disabled");
+  assert.match(await ben.run("return document.querySelector('#note-date').value"), /^20\d\d-\d\d-\d\d$/);
+  await ben.type("#note-title", "The waiting room");
+  await ben.type("#note-place", "Clinic");
+  await ben.type("#note-text", "Nobody looks up when a name is called.\uE007\uE007I felt like an intruder.");
+  await ben.shot("30-note-narrow");
+  // Straight to sharing: the draft is saved, but stays.
+  await ben.click("#share");
+  await ben.find("dialog", "Everything has been shared. 1 private or unfinished text stays");
+  await ben.click("#share-cancel");
+  await ben.open("nav input[placeholder='New code']");
+  await ben.type("nav input[placeholder='New code']", "Rituals\uE007");
+  await ben.find("#share .count", "1");
+  await ben.share();
+  await carry(ben, ana);
+  assert(!inFolder(ana).includes("waiting room") && !inFolder(ana).includes("intruder"));
+  // Finished, it is a source like any other.
+  await ben.open(".field-notes button", "The waiting room");
+  await ben.click("#finish-note:not(:disabled)");
+  await ben.shot("31-finish");
+  await ben.click("#finish-now");
+  await ben.find(".text .textLayer", "Nobody looks up");
+  await ben.touchSelect("I felt like an intruder.");
+  await ben.type("#pick-code", "Safety\uE007");
+  await ben.find("mark[data-ids]", "intruder");
+  // Going on writing takes the code away, after asking.
+  await ben.click("#reopen", "…");
+  await ben.click("#reopen-now");
+  await ben.find("#note-text");
+  assert.match(await ben.run("return document.querySelector('#note-text').value"), /intruder\.$/);
+  await ben.type("#note-text", " Why?");
+  await ben.click("#finish-note:not(:disabled)");
+  await ben.click("#finish-now");
+  await ben.find(".text .textLayer", "Why?");
+  assert.equal(await ben.run("return document.querySelectorAll('mark[data-ids]').length"), 0);
+  await ben.share();
+  // Now that it is shared, it stays as it is.
+  await ben.find(".paper:not(:has(#reopen))");
+  await carry(ben, ana);
+  await ana.open(".field-notes button", "The waiting room");
+  await ana.select("Nobody looks up when a name is called.");
+  await ana.click(".as-first");
+  await ana.type("#interpret", "People have stopped expecting to be next.");
+  await ana.click("#add-evidence:not(:disabled)");
+  await ana.find("mark.bears", "Nobody looks up");
+  await ana.shot("32-field-note");
+  await ana.share();
+  await carry(ana, ben);
 
   // Everything is shared, so both see the same project check.
   const checks = [];
@@ -695,7 +749,7 @@ try {
 
   // Both have exactly the same PDFs.
   const pdfs = (p) => readdirSync(join(dir, p.name, "data"), { recursive: true }).map(String).filter((f) => /\/pdfs\/./.test(f)).map((f) => f.slice(-68)).sort();
-  assert.equal(pdfs(ana).length, 2);
+  assert.equal(pdfs(ana).length, 3);
   assert.deepEqual(pdfs(ana), pdfs(ben));
   assert(!inFolder(ana).includes("Lopez"));
 
@@ -716,12 +770,12 @@ try {
   await ana.click("#close-anyway");
   await ana.find(".recent button", "1 not shared yet");
 
-  // The backup holds the private memo, but not the later change.
+  // The backup holds what is private, but not the later change.
   await ana.click("[role=tab]", "Restore a backup");
   await ana.type("#restore-path", backup);
   await ana.click("button.primary", "Restore project");
-  await ana.open(".memos button", "Doubts about Ben");
-  await ana.find("#memo-text", "Are they too quick?");
+  await ana.open(".order button", "Doubts about Ben");
+  await ana.find("#writing", "Are they too quick?");
   await ana.open(".codes button", "Safety");
   assert.equal(await ana.run("return document.querySelector('#definition').value"), "");
   await ana.click("button", "Close project");
@@ -747,6 +801,13 @@ try {
   await cy.type("#pick-code", "Barriers\uE007");
   await cy.find("mark", "closed");
   assert(!(await cy.run("return Boolean(document.querySelector('#share'))")));
+  // Field notes too.
+  await cy.open("[aria-label='Write a field note']");
+  await cy.type("#note-title", "First visit");
+  await cy.type("#note-text", "Quiet.");
+  await cy.click("#finish-note:not(:disabled)");
+  await cy.click("#finish-now");
+  await cy.find(".text .textLayer", "Quiet.");
   await cy.click("button", "Back up…");
   await cy.click("#back-up");
   await cy.find("dialog", "On my own 1.strandbackup");

@@ -4,14 +4,16 @@ import {
   api,
   type Decision,
   type Field,
+  type Heads,
   type KeptDespite,
-  type Memo,
-  type MemoBefore,
+  type Interpretation,
+  type InterpretationEdit,
+  type Order,
   type Snapshot,
   type Version,
   problem,
 } from "./api";
-import { heading, readStatus, standing, STATUSES } from "./explain";
+import { editable, ORDERS, readStatus, STATUSES } from "./interpret";
 import { Dialog, when } from "./ui";
 
 const FIELDS: Record<Field, string> = {
@@ -21,9 +23,8 @@ const FIELDS: Record<Field, string> = {
   parent: "place in the tree",
   title: "title",
   text: "text",
-  statement: "wording",
+  order: "first or second order",
   status: "how you see it",
-  answer: "whether it is closed",
 };
 
 const names = (snap: Snapshot, ids: string[]) =>
@@ -38,19 +39,22 @@ export const whose = (snap: Snapshot, v: Version) =>
 export const decisionOn = (snap: Snapshot, item: string, field: Field) =>
   snap.decisions.find((d) => d.item === item && d.field === field);
 
+export interface Before extends InterpretationEdit {
+  heads: Heads;
+}
+
 /**
- * A memo as someone edits it. If people wrote different texts, that is one of
+ * An interpretation as someone edits it. If people wrote different texts, that is one of
  * them: the one with an ID in `follow`, else one's own.
  */
-export function shownVersion(memo: Memo, snap: Snapshot, follow: string[] = []): MemoBefore {
-  const { title, text, heads } = memo;
-  const versions = decisionOn(snap, memo.id, "text")?.versions;
-  if (!versions) return { title, text, heads };
+export function shownVersion(now: Interpretation, snap: Snapshot, follow: string[] = []): Before {
+  const versions = decisionOn(snap, now.id, "text")?.versions;
+  if (!versions) return { ...editable(now), heads: now.heads };
   const version =
     versions.find((v) => v.ids.some((id) => follow.includes(id))) ??
     versions.find((v) => snap.me !== null && v.by.includes(snap.me)) ??
     versions[0]!;
-  return { title, text: version.value ?? "", heads: { ...heads, text: version.ids } };
+  return { ...editable(now), text: version.value ?? "", heads: { ...now.heads, text: version.ids } };
 }
 
 /** Choose between versions of something short. */
@@ -76,17 +80,13 @@ export function DecisionCard(props: {
       const { status, why } = readStatus(value ?? "");
       return why ? `${STATUSES[status]}: ${why}` : STATUSES[status];
     }
-    if (d.field === "answer") {
-      const { by, why } = standing(value, snap.explanations);
-      if (by) return `Explained by “${heading(by.statement)}”`;
-      return why ? `Closed: ${why}` : "Open";
-    }
+    if (d.field === "order") return ORDERS[value as Order].name;
     return value || <em>Empty</em>;
   };
   return (
     <fieldset className="conflict">
       <legend>
-        {["statement", "status", "answer"].includes(d.field) ? `“${d.subject}”` : d.subject}: {FIELDS[d.field]}
+        {["order", "status"].includes(d.field) ? `“${d.subject}”` : d.subject}: {FIELDS[d.field]}
       </legend>
       {d.versions.map((v) => (
         <label key={v.ids[0]} className="option">
@@ -127,7 +127,7 @@ export function DecisionCard(props: {
 /** Something a colleague deleted, which others still use or changed. */
 export function KeptCard(props: {
   id: string;
-  what: "code" | "memo" | "explanation";
+  what: "code" | "interpretation";
   kept: KeptDespite;
   snap: Snapshot;
   run: Run;
@@ -156,22 +156,21 @@ export function KeptCard(props: {
 
 /** How many things wait for someone to look at them. */
 export const waiting = (snap: Snapshot) =>
-  snap.decisions.length + snap.notices.length + [...snap.codes, ...snap.memos, ...snap.explanations].filter((x) => x.kept).length;
+  snap.decisions.length + snap.notices.length + [...snap.codes, ...snap.interpretations].filter((x) => x.kept).length;
 
 /** Everything that waits, in one place. Nothing here is urgent. */
 export function Waiting(props: {
   snap: Snapshot;
   onSnap: (snap: Snapshot) => void;
   onOpenCode: (id: string) => void;
-  onOpenMemo: (id: string) => void;
-  onOpenExplanation: (id: string) => void;
+  onOpenInterpretation: (id: string) => void;
   onClose: () => void;
 }) {
   const { snap } = props;
   const short = snap.decisions.filter((d) => d.field !== "text");
   const texts = snap.decisions.filter((d) => d.field === "text");
   const codes = snap.codes.filter((c) => c.kept);
-  const memos = snap.memos.filter((m) => m.kept);
+  const kept = snap.interpretations.filter((i) => i.kept);
   return (
     <Dialog title="Waiting for a decision" onClose={props.onClose}>
       <p>
@@ -185,8 +184,8 @@ export function Waiting(props: {
       <ul className="waiting">
         {texts.map((d) => (
           <li key={d.item} className="row">
-            <span>There are {d.versions.length} versions of the memo “{d.subject}”.</span>
-            <button onClick={() => props.onOpenMemo(d.item)}>Compare</button>
+            <span>There are {d.versions.length} versions of the text of “{d.subject}”.</span>
+            <button onClick={() => props.onOpenInterpretation(d.item)}>Compare</button>
           </li>
         ))}
         {codes.map((c) => (
@@ -195,16 +194,10 @@ export function Waiting(props: {
             <button onClick={() => props.onOpenCode(c.id)}>Look</button>
           </li>
         ))}
-        {memos.map((m) => (
-          <li key={m.id} className="row">
-            <span>The memo “{m.title}” was deleted, but is still here.</span>
-            <button onClick={() => props.onOpenMemo(m.id)}>Look</button>
-          </li>
-        ))}
-        {snap.explanations.filter((e) => e.kept).map((e) => (
-          <li key={e.id} className="row">
-            <span>The explanation “{heading(e.statement)}” was deleted, but is still here.</span>
-            <button onClick={() => props.onOpenExplanation(e.id)}>Look</button>
+        {kept.map((i) => (
+          <li key={i.id} className="row">
+            <span>The interpretation “{i.title}” was deleted, but is still here.</span>
+            <button onClick={() => props.onOpenInterpretation(i.id)}>Look</button>
           </li>
         ))}
         {snap.notices.map((n) => (

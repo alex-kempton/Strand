@@ -18,6 +18,7 @@ use crate::history::history;
 use crate::id::{random_name, Id};
 use crate::known::{Known, Verdict};
 use crate::model::*;
+use crate::pdf;
 use crate::state::{find_loop, work_out};
 use crate::store::{check_format, setting, unshared, Store, UsedFile, OLD_PROJECT};
 
@@ -33,11 +34,11 @@ pub struct Project {
     known: Known,
     me: Option<Id>,
     device: String,
-    /// Worked out from `known`, with the private memos.
+    /// Worked out from `known`, with what is private.
     state: State,
     fingerprint: String,
     last: OffsetDateTime,
-    /// Memo edits that a later save of the same spell of writing replaced.
+    /// Edits of interpretations that a later save of the same spell of writing replaced.
     swapped: HashMap<Id, Id>,
     /// The latest look at the shared folder.
     seen: Seen,
@@ -47,6 +48,8 @@ struct Made {
     id: Id,
     change: Change,
     line: String,
+    /// Stays on this computer.
+    private: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -65,14 +68,6 @@ pub struct NewSource {
     pub extractor: String,
 }
 
-/// What someone had in front of them when they started editing.
-#[derive(Debug, Clone, Deserialize)]
-pub struct MemoBefore {
-    pub title: String,
-    pub text: String,
-    pub heads: Heads,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct CodeEdit {
     pub name: String,
@@ -81,10 +76,12 @@ pub struct CodeEdit {
     pub parent: Option<Id>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct ExplanationEdit {
-    pub statement: String,
-    /// See `Explanation::status`.
+/// See `Interpretation`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InterpretationEdit {
+    pub order: String,
+    pub title: String,
+    pub text: String,
     pub status: String,
 }
 
@@ -93,7 +90,8 @@ pub struct ExplanationEdit {
 pub struct Glance {
     pub name: String,
     pub unshared: usize,
-    pub private_memos: usize,
+    /// Private interpretations and unfinished field notes.
+    pub private: usize,
     pub has_folder: bool,
 }
 
@@ -105,20 +103,18 @@ fn required(value: &str, what: &str) -> Result<String> {
     Ok(value)
 }
 
-fn not_blank(text: &str, missing: &str) -> Result<String> {
-    let text = hide_memo_titles(plain(text).trim());
-    if text.is_empty() {
-        return msg(missing);
-    }
+/// A short text beside something else. It may be empty.
+fn remark(text: &str) -> Result<String> {
+    let text = hide_titles(plain(text).trim());
     if text.len() > MAX_FIELD {
-        return msg("That is too long. Write it in a memo instead.");
+        return msg("That is too long. Write it in the interpretation itself instead.");
     }
     Ok(text)
 }
 
 /// Texts end with a newline, so that their last line compares like the others.
-fn memo_text(text: &str) -> String {
-    let mut text = hide_memo_titles(&plain(text));
+fn full_text(text: &str) -> String {
+    let mut text = hide_titles(&plain(text));
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
@@ -167,11 +163,12 @@ impl Project {
             Some(What::CreateProject { name }) => name,
             _ => return msg("That isn't a Strand project."),
         };
-        let memos = "SELECT count(*) FROM private WHERE old = 0 AND line LIKE '{\"change\":\"add-memo\"%'";
+        let private = "SELECT (SELECT count(*) FROM private WHERE old = 0 AND line LIKE '{\"change\":\"add-interpretation\"%')
+            + (SELECT count(*) FROM notes WHERE source IS NULL)";
         Ok(Glance {
             name,
             unshared: unshared(&db)?,
-            private_memos: db.query_row(memos, [], |r| r.get::<_, i64>(0))? as usize,
+            private: db.query_row(private, [], |r| r.get::<_, i64>(0))? as usize,
             has_folder: setting(&db, "folder")?.is_some(),
         })
     }
@@ -221,11 +218,7 @@ impl Project {
         self.state = work_out(&self.known, true);
         let without_private = self.known.has_private().then(|| work_out(&self.known, false));
         let state = without_private.as_ref().unwrap_or(&self.state);
-        let mut shared = serde_json::to_vec(state)?;
-        if state.thinking != Thinking::default() {
-            serde_json::to_writer(&mut shared, &state.thinking)?;
-        }
-        let hash = Id::of(&shared).to_string();
+        let hash = Id::of(&serde_json::to_vec(state)?).to_string();
         self.fingerprint = format!("{} {}", &hash[..4], &hash[4..8]);
         Ok(())
     }
@@ -242,7 +235,8 @@ impl Project {
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         let unsent: HashSet<Id> = self.store.never_sent()?.iter().map(|s| s.id).collect();
-        let items = self.state.sources.iter().map(|s| s.id).chain(self.state.memos.iter().map(|m| m.id));
+        let sources = self.state.sources.iter().map(|s| s.id);
+        let items = sources.chain(self.state.interpretations.iter().map(|i| i.id));
         let is_private = |id: &Id| self.known.is_private(*id);
         let pdfs = self.store.pdf_ids()?;
         let (private, others): (Vec<Id>, Vec<Id>) = items.partition(is_private);
@@ -251,7 +245,7 @@ impl Project {
             id: self.id()?,
             me: self.me,
             state: self.state.clone(),
-            thinking: self.state.thinking.clone(),
+            drafts: self.drafts()?,
             private,
             unsent: others.into_iter().filter(|id| unsent.contains(id)).collect(),
             without_pdf: self.state.sources.iter().filter(|s| !pdfs.contains(&s.pdf)).map(|s| s.id).collect(),
@@ -281,19 +275,9 @@ impl Project {
         code.ok_or_else(|| Error::Message("That code no longer exists.".into()))
     }
 
-    fn explanation(&self, id: Id) -> Result<&Explanation> {
-        let explanation = self.state.thinking.explanations.iter().find(|e| e.id == id);
-        explanation.ok_or_else(|| Error::Message("That explanation no longer exists.".into()))
-    }
-
-    fn puzzle(&self, id: Id) -> Result<&Puzzle> {
-        let puzzle = self.state.thinking.puzzles.iter().find(|p| p.id == id);
-        puzzle.ok_or_else(|| Error::Message("That puzzle no longer exists.".into()))
-    }
-
-    fn memo(&self, id: Id) -> Result<&Memo> {
-        let memo = self.state.memos.iter().find(|m| m.id == id);
-        memo.ok_or_else(|| Error::Message("That memo no longer exists.".into()))
+    fn interpretation(&self, id: Id) -> Result<&Interpretation> {
+        let interpretation = self.state.interpretations.iter().find(|i| i.id == id);
+        interpretation.ok_or_else(|| Error::Message("That interpretation no longer exists.".into()))
     }
 
     /// Newest first. With `item`, only what happened to that item itself.
@@ -334,22 +318,22 @@ impl Project {
 
     // ---- recording changes --------------------------------------------------------
 
-    fn make(&mut self, what: What, by: Option<Id>) -> Result<Made> {
+    fn make(&mut self, what: What, by: Option<Id>, private: bool) -> Result<Made> {
         self.last = later(self.last);
         let change = Change { what, by, on: self.device.clone(), at: time_text(self.last) };
         let line = change.line()?;
-        Ok(Made { id: Id::of(line.as_bytes()), change, line })
+        Ok(Made { id: Id::of(line.as_bytes()), change, line, private })
     }
 
     /// Save changes together. They go through the same checks as a colleague's.
-    fn save(&mut self, made: Vec<Made>, private: bool, instead_of: Option<Id>) -> Result<()> {
+    fn save(&mut self, made: Vec<Made>, instead_of: Option<Id>) -> Result<()> {
         for m in &made {
-            self.known.add(m.id, m.change.clone(), private);
+            self.known.add(m.id, m.change.clone(), m.private);
         }
         let sound = made.iter().all(|m| self.known.verdict(m.id) == Some(Verdict::Usable));
         let saved = if sound {
             self.store.at_once(|| {
-                made.iter().try_for_each(|m| self.store.add(m.id, &m.line, private))?;
+                made.iter().try_for_each(|m| self.store.add(m.id, &m.line, m.private))?;
                 instead_of.map_or(Ok(()), |old| self.store.remove(old))
             })
         } else {
@@ -366,9 +350,9 @@ impl Project {
     }
 
     fn record(&mut self, what: What, by: Option<Id>, private: bool) -> Result<Id> {
-        let made = self.make(what, by)?;
+        let made = self.make(what, by, private)?;
         let id = made.id;
-        self.save(vec![made], private, None)?;
+        self.save(vec![made], None)?;
         Ok(id)
     }
 
@@ -381,6 +365,10 @@ impl Project {
 
     /// Add a PDF as a new source, with the text that was read from it.
     pub fn add_source(&mut self, new: NewSource, pdf: &[u8]) -> Result<Id> {
+        self.add_pdf(new, None, pdf)
+    }
+
+    fn add_pdf(&mut self, new: NewSource, note: Option<Observed>, pdf: &[u8]) -> Result<Id> {
         self.require_me()?;
         let title = required(&new.title, "a title")?;
         let (text, pages) = join_pages(&new.pages);
@@ -403,6 +391,7 @@ impl Project {
             length: text.chars().count(),
             pages,
             extractor: required(&new.extractor, "how the text was made")?,
+            note,
         };
         self.store.add_text(sha256, &text)?;
         self.known.add_text(sha256, &text);
@@ -420,9 +409,14 @@ impl Project {
         pdf.ok_or_else(|| Error::Message("This PDF isn't on this computer yet, or it was damaged.".into()))
     }
 
-    /// Take back a source with all coding and readings of it. Only possible
+    /// Take back a source with all coding and evidence in it. Only possible
     /// while nobody else can have it.
     pub fn remove_source(&mut self, id: Id) -> Result<()> {
+        self.take_back(id, "DELETE FROM notes WHERE source = ?1")
+    }
+
+    /// `note` is what happens to the field note it was made from.
+    fn take_back(&mut self, id: Id, note: &str) -> Result<()> {
         let Source { sha256, pdf, .. } = *self.source(id)?;
         if self.store.was_sent(id)? {
             return msg("This source has been shared, so it can't be taken back.");
@@ -438,6 +432,7 @@ impl Project {
             self.state.sources.iter().any(|s| s.id != id && s.sha256 == sha256);
         self.store.at_once(|| {
             gone.iter().try_for_each(|id| self.store.remove(*id))?;
+            self.store.db.execute(note, [id.to_string()])?;
             if !used_elsewhere {
                 let sql = "DELETE FROM texts WHERE sha256 = ?1";
                 self.store.db.execute(sql, [sha256.to_string()])?;
@@ -449,6 +444,79 @@ impl Project {
         }
         self.store.renew_copies()?;
         self.reload()
+    }
+
+    // ---- field notes -------------------------------------------------------------------
+
+    fn drafts(&self) -> Result<Vec<Draft>> {
+        let mut drafts = Vec::new();
+        for (id, body) in self.store.notes()? {
+            drafts.push(Draft { id, note: serde_json::from_str(&body)? });
+        }
+        drafts.sort_by(|a, b| (&b.note.date, &a.id).cmp(&(&a.note.date, &b.id)));
+        Ok(drafts)
+    }
+
+    /// Start a field note. It stays on this computer until it is finished and shared.
+    pub fn add_note(&mut self, note: &NoteText) -> Result<String> {
+        self.require_me()?;
+        let id = random_name();
+        let sql = "INSERT INTO notes VALUES (?1, ?2, NULL)";
+        self.store.db.execute(sql, params![id, serde_json::to_string(note)?])?;
+        Ok(id)
+    }
+
+    pub fn update_note(&mut self, id: &str, note: &NoteText) -> Result<()> {
+        if note.text.len() > MAX_TEXT {
+            return msg("That is too long for one field note.");
+        }
+        let sql = "UPDATE notes SET body = ?2 WHERE id = ?1 AND source IS NULL";
+        if self.store.db.execute(sql, params![id, serde_json::to_string(note)?])? == 0 {
+            return msg("That field note is already finished, or was deleted.");
+        }
+        Ok(())
+    }
+
+    pub fn delete_note(&mut self, id: &str) -> Result<()> {
+        self.store.db.execute("DELETE FROM notes WHERE id = ?1 AND source IS NULL", [id])?;
+        Ok(())
+    }
+
+    /// Make a field note into a PDF, which is a source like any other from then on.
+    pub fn finish_note(&mut self, id: &str) -> Result<Id> {
+        let Some(Draft { note, .. }) = self.drafts()?.into_iter().find(|d| d.id == id) else {
+            return msg("That field note is already finished, or was deleted.");
+        };
+        let title = required(&note.title, "a title")?;
+        if !is_date(&note.date) {
+            return msg("Please enter the date.");
+        }
+        let text = hide_titles(plain(&note.text).trim_end());
+        if text.trim().is_empty() {
+            return msg("This field note is still empty.");
+        }
+        let place = plain(&note.place).replace(['\n', '\t'], " ").trim().to_string();
+        let written = in_words(&note.date);
+        let about = if place.is_empty() { written } else { format!("{written}, {place}") };
+        let (pages, pdf) = pdf::make(&title, &about, &text)?;
+        // The text is known already, so it isn't read back from the PDF.
+        let new = NewSource { title, pages, extractor: "strand field note".into() };
+        let source = self.add_pdf(new, Some(Observed { date: note.date, place }), &pdf)?;
+        self.store.db.execute("UPDATE notes SET source = ?2 WHERE id = ?1", [id, &source.to_string()])?;
+        Ok(source)
+    }
+
+    /// Go on writing a finished field note. What was marked in it goes. Only possible
+    /// while nobody else can have it.
+    pub fn reopen_note(&mut self, source: Id) -> Result<String> {
+        if self.store.was_sent(source)? {
+            return msg("This field note has been shared, so it can't be changed. Write a new one instead.");
+        }
+        let sql = "SELECT id FROM notes WHERE source = ?1";
+        let id = self.store.db.query_row(sql, [source.to_string()], |r| r.get(0));
+        let Ok(id) = id else { return msg("This field note can't be reopened here.") };
+        self.take_back(source, "UPDATE notes SET source = NULL WHERE source = ?1")?;
+        Ok(id)
     }
 
     // ---- codes ------------------------------------------------------------------------
@@ -469,7 +537,7 @@ impl Project {
     pub fn update_code(&mut self, id: Id, edit: CodeEdit, before: &CodeEdit, heads: &Heads) -> Result<()> {
         self.code(id)?;
         let name = required(&edit.name, "a name for the code")?;
-        let definition = hide_memo_titles(&plain(&edit.definition));
+        let definition = hide_titles(&plain(&edit.definition));
         if !valid_colour(&edit.colour) {
             return msg("That is not a valid colour.");
         }
@@ -529,19 +597,14 @@ impl Project {
             ]);
             return self.act(What::EditCode { code: id, set, replaces }).map(drop);
         }
-        if let Ok(e) = self.explanation(id) {
-            let (set, replaces) = self.undecided_left_alone(id, &e.heads, &[
-                (Field::Statement, e.statement.clone().into()),
-                (Field::Status, e.status.clone().into()),
-            ]);
-            return self.act(What::EditExplanation { explanation: id, set, replaces }).map(drop);
-        }
-        let memo = self.memo(id)?;
-        let (set, replaces) = self.undecided_left_alone(id, &memo.heads, &[
-            (Field::Title, memo.title.clone().into()),
-            (Field::Text, memo.text.clone().into()),
+        let i = self.interpretation(id)?;
+        let (set, replaces) = self.undecided_left_alone(id, &i.heads, &[
+            (Field::Order, i.order.clone().into()),
+            (Field::Title, i.title.clone().into()),
+            (Field::Text, i.text.clone().into()),
+            (Field::Status, i.status.clone().into()),
         ]);
-        self.act(What::EditMemo { memo: id, set, replaces }).map(drop)
+        self.act(What::EditInterpretation { interpretation: id, set, replaces }).map(drop)
     }
 
     /// Keeping something must not settle a disagreement about it.
@@ -576,155 +639,218 @@ impl Project {
         if !seen.iter().all(|id| known.contains(id)) {
             return msg("The versions have changed in the meantime. Please look again.");
         }
-        let now = match field {
-            Field::Title | Field::Text => &self.memo(item)?.heads,
-            Field::Statement | Field::Status => &self.explanation(item)?.heads,
-            Field::Answer => &self.puzzle(item)?.heads,
-            Field::Name | Field::Definition | Field::Colour | Field::Parent => &self.code(item)?.heads,
-        };
+        let of_code = CODE_FIELDS.contains(&field);
+        let now = if of_code { &self.code(item)?.heads } else { &self.interpretation(item)?.heads };
         // Deletions beside the versions are settled along with them.
         let deletion = |id: &Id| self.known.get(*id).is_some_and(|c| c.deletes());
         let mut ids: Vec<Id> =
             now[&field].iter().copied().filter(|id| seen.contains(id) || deletion(id)).collect();
         ids.sort();
         let value = match (field, value) {
-            (Field::Text, Value::String(text)) => memo_text(&text).into(),
+            (Field::Text, Value::String(text)) => full_text(&text).into(),
             (_, value) => value,
         };
         let (set, replaces) = (Set::from([(field, value)]), Heads::from([(field, ids)]));
-        let edit = match field {
-            Field::Title | Field::Text => What::EditMemo { memo: item, set, replaces },
-            Field::Statement | Field::Status => What::EditExplanation { explanation: item, set, replaces },
-            Field::Answer => What::EditPuzzle { puzzle: item, set, replaces },
-            Field::Name | Field::Definition | Field::Colour | Field::Parent => {
-                What::EditCode { code: item, set, replaces }
-            }
+        let edit = if of_code {
+            What::EditCode { code: item, set, replaces }
+        } else {
+            What::EditInterpretation { interpretation: item, set, replaces }
         };
         self.act(edit).map(drop)
     }
 
-    // ---- memos ------------------------------------------------------------------------------
+    // ---- interpretations --------------------------------------------------------------------
 
-    pub fn add_memo(&mut self, title: &str, text: &str, private: bool) -> Result<Id> {
+    /// With `rival_of`, as another interpretation of the same thing.
+    pub fn add_interpretation(
+        &mut self,
+        order: &str,
+        title: &str,
+        text: &str,
+        private: bool,
+        rival_of: Option<Id>,
+    ) -> Result<Id> {
         let me = self.require_me()?;
-        let title = required(title, "a title")?;
-        let add = self.make(What::AddMemo {}, Some(me))?;
-        let id = add.id;
-        let edit = self.make(first_version(id, title, memo_text(text)), Some(me))?;
-        self.save(vec![add, edit], private, None)?;
+        let edit = InterpretationEdit {
+            order: order.into(),
+            title: required(title, "a first line")?,
+            text: full_text(text),
+            status: "considering".into(),
+        };
+        let mut made = self.new_interpretation(me, edit, private)?;
+        let id = made[0].id;
+        if let Some(other) = rival_of {
+            self.interpretation(other)?;
+            let private = private || self.known.is_private(other);
+            made.push(self.make(rivals(id, other), Some(me), private)?);
+        }
+        self.save(made, None)?;
         Ok(id)
+    }
+
+    fn new_interpretation(&mut self, me: Id, first: InterpretationEdit, private: bool) -> Result<Vec<Made>> {
+        let add = self.make(What::AddInterpretation {}, Some(me), private)?;
+        let edit = self.make(first_version(add.id, first), Some(me), private)?;
+        Ok(vec![add, edit])
     }
 
     /// Only what differs from `before` is changed, and only the versions the
     /// user was looking at are replaced. What arrived since is combined with it.
     /// Returns the versions that now hold exactly what the user typed.
-    pub fn update_memo(&mut self, id: Id, title: &str, text: &str, before: &MemoBefore) -> Result<Heads> {
+    pub fn update_interpretation(
+        &mut self,
+        id: Id,
+        edit: InterpretationEdit,
+        before: &InterpretationEdit,
+        heads: &Heads,
+    ) -> Result<Heads> {
         let me = self.require_me()?;
-        self.memo(id)?;
-        let title = required(title, "a title")?;
-        let text = memo_text(text);
+        self.interpretation(id)?;
+        let title = required(&edit.title, "a first line")?;
+        let text = full_text(&edit.text);
+        let status = remark(&edit.status)?;
+        let status = match status.split_once('\n') {
+            Some((status, why)) => format!("{}\n{}", status.trim(), why.trim()),
+            None => status,
+        };
+        if status == "rejected" {
+            return msg("Please write down why you reject this.");
+        }
         let mut set = Set::new();
+        if edit.order != before.order {
+            set.insert(Field::Order, edit.order.into());
+        }
         if title != before.title {
             set.insert(Field::Title, title.into());
         }
-        if text != memo_text(&before.text) {
+        if text != full_text(&before.text) {
             set.insert(Field::Text, text.into());
         }
-        let mut heads = before.heads.clone();
+        if status != before.status {
+            set.insert(Field::Status, status.into());
+        }
+        let mut now = heads.clone();
         if set.is_empty() {
-            return Ok(heads);
+            return Ok(now);
         }
         let private = self.known.is_private(id);
-        let mut replaces = self.heads_for(id, &set, &before.heads)?;
+        let mut replaces = self.heads_for(id, &set, heads)?;
         // Saving happens while typing; one spell of writing is one change.
         let previous = self.same_spell(id, &set, &replaces)?;
         if let Some((_, old)) = &previous {
             replaces = old.clone();
         }
         let changed: Vec<Field> = set.keys().copied().collect();
-        let new = self.make(What::EditMemo { memo: id, set, replaces }, Some(me))?;
+        let new = self.make(What::EditInterpretation { interpretation: id, set, replaces }, Some(me), private)?;
         let new_id = new.id;
         let old = previous.map(|(old, _)| old);
-        self.save(vec![new], private, old)?;
+        self.save(vec![new], old)?;
         if let Some(old) = old {
             self.swapped.insert(old, new_id);
         }
-        heads.extend(changed.into_iter().map(|field| (field, vec![new_id])));
-        Ok(heads)
+        now.extend(changed.into_iter().map(|field| (field, vec![new_id])));
+        Ok(now)
     }
 
-    /// The change that a new save of this memo continues, if it is one's own,
+    /// The change that a new save of this text continues, if it is one's own,
     /// recent, unshared, and nothing builds on it.
-    fn same_spell(&self, memo: Id, set: &Set, replaces: &Heads) -> Result<Option<(Id, Heads)>> {
+    fn same_spell(&self, item: Id, set: &Set, replaces: &Heads) -> Result<Option<(Id, Heads)>> {
         let mut ids = replaces.values().flatten();
         let Some(id) = ids.next().copied().filter(|first| ids.all(|id| id == first)) else {
             return Ok(None);
         };
         let Some(change) = self.known.get(id) else { return Ok(None) };
-        let What::EditMemo { set: old, replaces: before, .. } = &change.what else { return Ok(None) };
+        let What::EditInterpretation { set: old, replaces: before, .. } = &change.what else { return Ok(None) };
         let now = OffsetDateTime::now_utc();
         let recent = (time_text(now - Duration::minutes(10))..=time_text(now + Duration::minutes(1)))
             .contains(&change.at);
-        let first = before.values().any(|ids| ids.contains(&memo));
+        let first = before.values().any(|ids| ids.contains(&item));
+        // A changed view of something is a step worth remembering, not typing.
+        let typing = set.keys().all(|f| matches!(f, Field::Title | Field::Text));
         let same = old.keys().eq(set.keys()) && change.on == self.device && change.by == self.me;
         let free = !self.store.was_sent(id)? && !self.known.is_mentioned(id);
-        Ok((recent && same && free && !first).then(|| (id, before.clone())))
+        Ok((recent && typing && same && free && !first).then(|| (id, before.clone())))
     }
 
-    pub fn delete_memo(&mut self, id: Id) -> Result<()> {
+    /// Own evidence goes with it. If others added some, it can only be rejected.
+    pub fn delete_interpretation(&mut self, id: Id) -> Result<()> {
         let me = self.require_me()?;
-        let replaces = self.memo(id)?.heads.clone();
+        let replaces = self.interpretation(id)?.heads.clone();
         if self.known.is_private(id) {
             // Nobody else has it, so nothing needs to know that it is gone.
-            self.store.at_once(|| self.of_memo(id).into_iter().try_for_each(|id| self.store.remove(id)))?;
+            let gone = self.about(id);
+            self.store.at_once(|| gone.into_iter().try_for_each(|id| self.store.remove(id)))?;
             return self.reload();
         }
-        self.record(What::DeleteMemo { memo: id, replaces }, Some(me), false).map(drop)
+        let evidence: Vec<&Evidence> = self.state.evidence.iter().filter(|e| e.interpretation == id).collect();
+        if evidence.iter().any(|e| e.coder != me) {
+            return msg("Others have linked passages to this interpretation, so it can't be deleted. You can reject it.");
+        }
+        let mut removes: Vec<Id> = evidence.iter().map(|e| e.id).filter(|e| !self.known.is_private(*e)).collect();
+        removes.sort();
+        let mut made = Vec::new();
+        if !removes.is_empty() {
+            made.push(self.make(What::RemoveEvidence { removes }, Some(me), false)?);
+        }
+        made.push(self.make(What::DeleteInterpretation { interpretation: id, replaces }, Some(me), false)?);
+        self.save(made, None)
     }
 
-    /// Private memos are never shared. Going back is only possible until the
-    /// memo has been shared.
+    /// What is private is never shared, and neither is anything linked to it. Going
+    /// back is only possible until it has been shared.
     pub fn set_private(&mut self, id: Id, private: bool) -> Result<()> {
         let me = self.require_me()?;
-        let memo = self.memo(id)?.clone();
+        let now = self.interpretation(id)?.clone();
         if self.known.is_private(id) == private {
             return Ok(());
         }
+        let about = self.about(id);
         if private {
             if self.store.was_sent(id)? {
-                return msg("This memo has been shared, so it can't be made private again.");
+                return msg("This interpretation has been shared, so it can't be made private again.");
             }
-            let own: Vec<Id> = self.of_memo(id);
-            self.store.at_once(|| {
-                for id in own {
-                    let line = self.known.get(id).expect("listed from there").line()?;
-                    self.store.remove(id)?;
-                    self.store.add(id, &line, true)?;
-                }
-                Ok(())
-            })?;
+            self.store.at_once(|| about.iter().try_for_each(|id| self.move_to(*id, true)))?;
             // The daily copies are only on this computer, so they can stay.
             return self.reload();
         }
-        let add = self.known.get(id).expect("the memo exists").line()?;
-        let edit = self.make(first_version(id, memo.title, memo.text), Some(me))?;
+        let first = InterpretationEdit { order: now.order, title: now.title, text: now.text, status: now.status };
+        let edit = self.make(first_version(id, first), Some(me), false)?;
+        let removed: HashSet<Id> = self.known.usable().flat_map(|(_, c)| c.removes()).copied().collect();
         self.store.at_once(|| {
-            // Earlier versions stay behind, for this computer's history only.
-            for old in self.of_memo(id) {
-                let sql = "UPDATE private SET old = 1 WHERE id = ?1";
-                self.store.db.execute(sql, [old.to_string()])?;
+            for old in about {
+                let change = self.known.get(old).expect("listed from there");
+                let elsewhere = |m: &Id| *m != id && self.known.is_private(*m);
+                if change.edits().is_some() {
+                    // Earlier versions stay behind, for this computer's history only.
+                    self.store.set_aside(old)?;
+                } else if removed.contains(&old) || !change.removes().is_empty() {
+                    self.store.remove(old)?;
+                } else if !change.mentions().iter().any(elsewhere) {
+                    self.move_to(old, false)?;
+                }
             }
-            self.store.db.execute("DELETE FROM private WHERE id = ?1", [id.to_string()])?;
-            self.store.add(id, &add, false)?;
             self.store.add(edit.id, &edit.line, false)
         })?;
         self.reload()
     }
 
-    /// A memo's own changes, in order.
-    fn of_memo(&self, memo: Id) -> Vec<Id> {
-        let of = |(id, c): &(Id, &Change)| *id == memo || c.edits().is_some_and(|(of, _)| of == memo);
-        self.known.usable().filter(of).map(|(id, _)| id).collect()
+    fn move_to(&self, id: Id, private: bool) -> Result<()> {
+        let line = self.known.get(id).expect("only what is known is moved").line()?;
+        self.store.remove(id)?;
+        self.store.add(id, &line, private)
+    }
+
+    /// Something and all that mentions it, in order.
+    fn about(&self, id: Id) -> Vec<Id> {
+        let mut found = HashSet::from([id]);
+        let mut about = Vec::new();
+        for (other, change) in self.known.usable() {
+            if other == id || change.mentions().iter().any(|m| found.contains(m)) {
+                found.insert(other);
+                about.push(other);
+            }
+        }
+        about
     }
 
     /// The versions being edited, for just the fields that change.
@@ -750,7 +876,7 @@ impl Project {
             .collect()
     }
 
-    // ---- codings and readings -------------------------------------------------------------------
+    // ---- codings ----------------------------------------------------------------------------
 
     /// Apply a code to `start..end`. `quote` is what the user saw selected; it
     /// must match the frozen text exactly. Only the place is stored.
@@ -773,10 +899,10 @@ impl Project {
         let made = (0..count)
             .map(|i| {
                 let code = codes[i % codes.len()];
-                self.make(What::AddCoding { source, code, start: i, end: i + 20 }, Some(me))
+                self.make(What::AddCoding { source, code, start: i, end: i + 20 }, Some(me), false)
             })
             .collect::<Result<Vec<_>>>()?;
-        self.save(made, false, None)
+        self.save(made, None)
     }
 
     /// Remove one of your own codings. Other people's can't be removed.
@@ -787,120 +913,54 @@ impl Project {
         self.act(What::RemoveCoding { removes }).map(drop)
     }
 
-    /// Always a new reading; earlier ones of the same passage stay.
-    pub fn add_reading(&mut self, source: Id, start: usize, end: usize, quote: &str, text: &str) -> Result<Id> {
-        self.check_quote(source, start, end, quote)?;
-        let text = hide_memo_titles(plain(text).trim());
-        if text.is_empty() {
-            return msg("Please enter an annotation.");
-        }
-        if text.len() > MAX_FIELD {
-            return msg("That is too long for an annotation. Write it in a memo instead.");
-        }
-        self.act(What::AddReading { source, start, end, text })
-    }
-
-    /// Remove one of your own readings. Other people's can't be removed.
-    pub fn remove_reading(&mut self, id: Id) -> Result<()> {
-        let own = self.state.readings.iter().any(|r| r.id == id && Some(r.coder) == self.me);
-        if !own {
-            return msg("You can only remove your own annotations.");
-        }
-        self.act(What::RemoveReading { removes: vec![id] }).map(drop)
-    }
-
-    // ---- explanations -------------------------------------------------------------------------
-
-    /// With `rival_of`, as another explanation of the same thing.
-    pub fn add_explanation(&mut self, statement: &str, rival_of: Option<Id>) -> Result<Id> {
-        let me = self.require_me()?;
-        let statement = not_blank(statement, "Please write down what you think is going on.")?;
-        let add = self.make(What::AddExplanation { statement }, Some(me))?;
-        let id = add.id;
-        let mut made = vec![add];
-        if let Some(other) = rival_of {
-            self.explanation(other)?;
-            made.push(self.make(rivals(id, other), Some(me))?);
-        }
-        self.save(made, false, None)?;
-        Ok(id)
-    }
-
-    /// Only what differs from `before` is changed, as for codes.
-    pub fn update_explanation(
-        &mut self,
-        id: Id,
-        edit: ExplanationEdit,
-        before: &ExplanationEdit,
-        heads: &Heads,
-    ) -> Result<()> {
-        self.explanation(id)?;
-        let statement = not_blank(&edit.statement, "Please write down what you think is going on.")?;
-        let status = hide_memo_titles(plain(&edit.status).trim());
-        let status = match status.split_once('\n') {
-            Some((status, why)) => format!("{}\n{}", status.trim(), why.trim()),
-            None => status,
-        };
-        if status == "rejected" {
-            return msg("Please write down why you reject this.");
-        }
-        let mut set = Set::new();
-        if statement != before.statement {
-            set.insert(Field::Statement, statement.into());
-        }
-        if status != before.status {
-            set.insert(Field::Status, status.into());
-        }
-        if set.is_empty() {
-            return Ok(());
-        }
-        let replaces = self.heads_for(id, &set, heads)?;
-        self.act(What::EditExplanation { explanation: id, set, replaces }).map(drop)
-    }
-
-    /// For one made by mistake. An explanation that people worked on can be rejected instead.
-    pub fn delete_explanation(&mut self, id: Id) -> Result<()> {
-        let replaces = self.explanation(id)?.heads.clone();
-        let thinking = &self.state.thinking;
-        let answer = format!("{EXPLAINED_BY}{id}");
-        if thinking.evidence.iter().any(|e| e.explanation == id)
-            || thinking.puzzles.iter().any(|p| p.answer.as_ref() == Some(&answer))
-        {
-            return msg("Evidence or puzzles are linked to this explanation, so it can't be deleted. You can reject it.");
-        }
-        self.act(What::DeleteExplanation { explanation: id, replaces }).map(drop)
-    }
+    // ---- rivals and evidence ------------------------------------------------------------------
 
     pub fn add_rival(&mut self, one: Id, other: Id) -> Result<Id> {
-        self.explanation(one)?;
-        self.explanation(other)?;
+        let me = self.require_me()?;
+        self.interpretation(one)?;
+        self.interpretation(other)?;
         let what = rivals(one, other);
-        let What::AddRival { explanations } = &what else { unreachable!() };
-        if one == other || self.state.thinking.rivals.iter().any(|r| r.explanations == *explanations) {
+        let What::AddRival { interpretations } = &what else { unreachable!() };
+        if one == other || self.state.rivals.iter().any(|r| r.interpretations == *interpretations) {
             return msg("Those are already side by side.");
         }
-        self.act(what)
+        let private = self.known.is_private(one) || self.known.is_private(other);
+        self.record(what, Some(me), private)
     }
 
-    /// Remove a link you made yourself. Both explanations stay.
+    /// Remove a link you made yourself. Both interpretations stay.
     pub fn remove_rival(&mut self, id: Id) -> Result<()> {
-        let rival = self.state.thinking.rivals.iter().find(|r| r.id == id && Some(r.coder) == self.me);
+        let rival = self.state.rivals.iter().find(|r| r.id == id && Some(r.coder) == self.me);
         let Some(rival) = rival else { return msg("You can only undo what you put side by side yourself.") };
         // Also what the same person did on another computer.
         let same = |c: &Change| {
-            c.by == self.me && matches!(&c.what, What::AddRival { explanations } if *explanations == rival.explanations)
+            c.by == self.me
+                && matches!(&c.what, What::AddRival { interpretations } if *interpretations == rival.interpretations)
         };
         let gone: HashSet<Id> = self.known.usable().flat_map(|(_, c)| c.removes()).copied().collect();
-        let mut removes: Vec<Id> =
-            self.known.usable().filter(|(id, c)| same(c) && !gone.contains(id)).map(|(id, _)| id).collect();
-        removes.sort();
-        self.act(What::RemoveRival { removes }).map(drop)
+        let removes = self.known.usable().filter(|(id, c)| same(c) && !gone.contains(id)).map(|(id, _)| id);
+        let removes = removes.collect();
+        self.withdraw(removes, |removes| What::RemoveRival { removes })
+    }
+
+    /// Take back one's own changes. Of private ones nothing remains.
+    fn withdraw(&mut self, ids: Vec<Id>, what: fn(Vec<Id>) -> What) -> Result<()> {
+        let (private, mut shared): (Vec<Id>, Vec<Id>) = ids.into_iter().partition(|id| self.known.is_private(*id));
+        if !private.is_empty() {
+            self.store.at_once(|| private.into_iter().try_for_each(|id| self.store.remove(id)))?;
+            self.reload()?;
+        }
+        if shared.is_empty() {
+            return Ok(());
+        }
+        shared.sort();
+        self.act(what(shared)).map(drop)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn add_evidence(
         &mut self,
-        explanation: Id,
+        interpretation: Id,
         source: Id,
         start: usize,
         end: usize,
@@ -909,63 +969,26 @@ impl Project {
         why: &str,
     ) -> Result<Id> {
         let me = self.require_me()?;
-        self.explanation(explanation)?;
+        self.interpretation(interpretation)?;
         self.check_quote(source, start, end, quote)?;
-        let why = hide_memo_titles(plain(why).trim());
-        if why.len() > MAX_FIELD {
-            return msg("That is too long. Write it in a memo instead.");
-        }
+        let why = remark(why)?;
         let same = |e: &Evidence| {
-            (e.explanation, e.source, e.coder, e.start, e.end) == (explanation, source, me, start, end)
+            (e.interpretation, e.source, e.coder, e.start, e.end) == (interpretation, source, me, start, end)
                 && (e.bearing, &e.why) == (bearing, &why)
         };
-        if self.state.thinking.evidence.iter().any(same) {
+        if self.state.evidence.iter().any(same) {
             return msg("You have already added this passage in the same way.");
         }
-        self.act(What::AddEvidence { explanation, source, start, end, bearing, why })
+        let private = self.known.is_private(interpretation);
+        self.record(What::AddEvidence { interpretation, source, start, end, bearing, why }, Some(me), private)
     }
 
     /// Remove your own evidence. Other people's can't be removed.
     pub fn remove_evidence(&mut self, id: Id) -> Result<()> {
-        if !self.state.thinking.evidence.iter().any(|e| e.id == id && Some(e.coder) == self.me) {
+        if !self.state.evidence.iter().any(|e| e.id == id && Some(e.coder) == self.me) {
             return msg("You can only remove your own evidence.");
         }
-        self.act(What::RemoveEvidence { removes: vec![id] }).map(drop)
-    }
-
-    // ---- puzzles --------------------------------------------------------------------------------
-
-    pub fn add_puzzle(&mut self, source: Id, start: usize, end: usize, quote: &str, text: &str) -> Result<Id> {
-        self.check_quote(source, start, end, quote)?;
-        let text = not_blank(text, "Please write down what doesn't fit.")?;
-        self.act(What::AddPuzzle { source, start, end, text })
-    }
-
-    /// Close a puzzle with the explanation that accounts for it or with why it no
-    /// longer puzzles, or open it again with `None`. See `Puzzle::answer`.
-    pub fn answer_puzzle(&mut self, id: Id, answer: Option<&str>, heads: &Heads) -> Result<()> {
-        let now = self.puzzle(id)?.answer.clone();
-        let answer = answer
-            .map(|a| not_blank(a, "Please choose an explanation, or write down why this no longer puzzles you."))
-            .transpose()?;
-        if answer == now {
-            return Ok(());
-        }
-        let value = serde_json::to_value(answer)?;
-        if let Some(explanation) = explained_by(&value) {
-            self.explanation(explanation)?;
-        }
-        let set = Set::from([(Field::Answer, value)]);
-        let replaces = self.heads_for(id, &set, heads)?;
-        self.act(What::EditPuzzle { puzzle: id, set, replaces }).map(drop)
-    }
-
-    /// Remove your own puzzle. Other people's can only be closed.
-    pub fn remove_puzzle(&mut self, id: Id) -> Result<()> {
-        if self.puzzle(id)?.coder != self.require_me()? {
-            return msg("You can only remove your own puzzles.");
-        }
-        self.act(What::RemovePuzzle { removes: vec![id] }).map(drop)
+        self.withdraw(vec![id], |removes| What::RemoveEvidence { removes })
     }
 
     fn check_quote(&self, source: Id, start: usize, end: usize, quote: &str) -> Result<()> {
@@ -1115,7 +1138,7 @@ impl Project {
             if was_copied {
                 self.store.become_new_device()?;
             }
-            Ok(())
+            self.store.drop_sent_notes()
         })?;
         self.device = self.store.get("device")?.unwrap_or_else(random_name);
 
@@ -1135,31 +1158,64 @@ impl Project {
         Ok(true)
     }
 
-    /// After restoring a backup, a memo that is private here can turn out to
-    /// have been shared since. If it differs, what is here becomes a new memo.
+    /// After restoring a backup, something that is private here can turn out to
+    /// have been shared since. What differs here goes on as a new, private interpretation,
+    /// so that nothing is lost and nothing is shared that wasn't.
     fn accept_as_shared(&mut self, arrived: &[(Id, Change, String)]) -> Result<()> {
-        let shared: Vec<Id> =
+        let me = self.me;
+        let shared: HashSet<Id> =
             arrived.iter().map(|(id, ..)| *id).filter(|id| self.known.is_private(*id)).collect();
-        let here: Vec<Memo> =
-            self.state.memos.iter().filter(|m| shared.contains(&m.id)).cloned().collect();
+        let here: Vec<Interpretation> =
+            self.state.interpretations.iter().filter(|i| shared.contains(&i.id)).cloned().collect();
+        // Linked to it here only.
+        let of = |i: &Id, id: &Id| shared.contains(i) && !shared.contains(id) && self.known.is_private(*id);
+        let evidence: Vec<Evidence> =
+            self.state.evidence.iter().filter(|e| of(&e.interpretation, &e.id)).cloned().collect();
+        let rival: Vec<Rival> =
+            self.state.rivals.iter().filter(|r| r.interpretations.iter().any(|i| of(i, &r.id))).cloned().collect();
         self.store.at_once(|| {
-            for memo in &shared {
-                for old in self.of_memo(*memo) {
-                    let sql = "UPDATE private SET old = 1 WHERE id = ?1";
-                    self.store.db.execute(sql, [old.to_string()])?;
+            for (id, change) in self.known.usable().filter(|(id, _)| self.known.is_private(*id)) {
+                if shared.contains(&id) {
+                    self.store.db.execute("DELETE FROM private WHERE id = ?1", [id.to_string()])?;
+                } else if change.edits().is_some_and(|(of, _)| shared.contains(&of)) {
+                    self.store.set_aside(id)?;
                 }
-                self.store.db.execute("DELETE FROM private WHERE id = ?1", [memo.to_string()])?;
             }
             Ok(())
         })?;
         self.reload()?;
-        for memo in here {
-            let same = self.memo(memo.id).is_ok_and(|now| now.text == memo.text);
-            if !same {
-                self.add_memo(&memo.title, &memo.text, true)?;
+
+        let mut copies: HashMap<Id, Id> = HashMap::new();
+        let mut made = Vec::new();
+        for old in here {
+            let edit = |i: &Interpretation| InterpretationEdit {
+                order: i.order.clone(),
+                title: i.title.clone(),
+                text: i.text.clone(),
+                status: i.status.clone(),
+            };
+            let more = evidence.iter().any(|e| e.interpretation == old.id)
+                || rival.iter().any(|r| r.interpretations.contains(&old.id));
+            if more || !self.interpretation(old.id).is_ok_and(|now| edit(now) == edit(&old)) {
+                let copy = self.new_interpretation(me.unwrap_or(old.created_by), edit(&old), true)?;
+                copies.insert(old.id, copy[0].id);
+                made.extend(copy);
             }
         }
-        Ok(())
+        for e in &evidence {
+            let Evidence { source, start, end, bearing, .. } = *e;
+            let (interpretation, why) = (copies[&e.interpretation], e.why.clone());
+            let what = What::AddEvidence { interpretation, source, start, end, bearing, why };
+            made.push(self.make(what, Some(e.coder), true)?);
+        }
+        for r in &rival {
+            let [one, other] = r.interpretations.map(|i| copies.get(&i).copied().unwrap_or(i));
+            made.push(self.make(rivals(one, other), Some(r.coder), true)?);
+        }
+        self.save(made, None)?;
+        let replaced = evidence.into_iter().map(|e| e.id).chain(rival.into_iter().map(|r| r.id));
+        self.store.at_once(|| replaced.into_iter().try_for_each(|id| self.store.remove(id)))?;
+        self.reload()
     }
 
     fn next(&self) -> Result<u64> {
@@ -1191,23 +1247,19 @@ impl Project {
             self.device = self.store.get("device")?.unwrap_or_else(random_name);
         }
 
-        let note = hide_memo_titles(plain(note).trim());
+        let note = hide_titles(plain(note).trim());
         if !note.is_empty() {
             self.act(What::Note { text: note })?;
         }
         let mut waiting = self.store.not_in_folder()?;
         // Don't pass on what colleagues would refuse.
         waiting.retain(|s| self.known.verdict(s.id) == Some(Verdict::Usable));
-        // What an older Strand can't read goes in a file of its own, after the rest,
-        // so that colleagues who haven't updated still get everything else.
-        waiting.sort_by_key(|s| format_of(&s.line));
         let count = waiting.len();
         let mut lines: Vec<String> = Vec::new();
         let mut size = 0;
         let mut files = Vec::new();
         for change in waiting {
-            let full = size + change.line.len() > FULL_SHARE;
-            if lines.last().is_some_and(|l| full || format_of(l) != format_of(&change.line)) {
+            if !lines.is_empty() && size + change.line.len() > FULL_SHARE {
                 files.push(std::mem::take(&mut lines));
                 size = 0;
             }
@@ -1226,7 +1278,7 @@ impl Project {
     fn prepare(&self, me: Id, lines: &[String]) -> Result<()> {
         let number = self.next()?;
         let header = Header {
-            strand: lines.iter().map(|l| format_of(l)).max().unwrap_or(OLDEST),
+            strand: FORMAT,
             project: self.id()?,
             person: me,
             device: self.device.clone(),
@@ -1246,7 +1298,7 @@ impl Project {
             let sql = "UPDATE changes SET sent = 1 WHERE id = ?1";
             self.store.db.prepare_cached(sql)?.execute([Id::of(line.as_bytes()).to_string()])?;
         }
-        Ok(())
+        self.store.drop_sent_notes()
     }
 
     /// Write the files that are ready, also after a crash or a full disk.
@@ -1391,14 +1443,14 @@ impl Project {
 
     // ---- backups -------------------------------------------------------------------------------------
 
-    /// Everything in one file, including private memos and unshared changes.
+    /// Everything in one file, including what is private and unshared changes.
     pub fn back_up(&self, target: &Path) -> Result<()> {
         let Some(dir) = target.parent().and_then(|d| d.canonicalize().ok()) else {
             return msg("That folder doesn't exist.");
         };
         let shared = self.store.get("folder")?.and_then(|f| Path::new(&f).canonicalize().ok());
         if shared.is_some_and(|shared| dir.starts_with(shared)) {
-            return msg("That is the shared folder. A backup holds your private memos, so save it somewhere else.");
+            return msg("That is the shared folder. A backup holds what is private too, so save it somewhere else.");
         }
         if dir.starts_with(self.root.canonicalize()?) {
             return msg("Save the backup outside Strand's own storage.");
@@ -1440,7 +1492,7 @@ impl Project {
         let unreadable = |_| Error::Message("That file isn't a Strand backup, or it is damaged.".into());
         let from = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(unreadable)?;
         from.execute_batch("PRAGMA trusted_schema = OFF;").map_err(unreadable)?;
-        let format = check_format(&from).map_err(|e| match e {
+        check_format(&from).map_err(|e| match e {
             Error::Message(m) if m.contains("newer") || m == OLD_PROJECT => Error::Message(m),
             _ => Error::Message("That file isn't a Strand backup, or it is damaged.".into()),
         })?;
@@ -1452,7 +1504,6 @@ impl Project {
                         store.set(name, &value)?;
                     }
                 }
-                store.set("format", &format.to_string())?;
                 store.become_new_device()?;
                 // Row by row, so that nothing else in the file comes along.
                 let mut rows = from.prepare("SELECT id, line, sent FROM changes ORDER BY rowid")?;
@@ -1466,6 +1517,14 @@ impl Project {
                 while let Some(r) = rows.next()? {
                     let row: (String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
                     store.db.execute("INSERT INTO private VALUES (?1, ?2, ?3)", params![row.0, row.1, row.2])?;
+                }
+                let mut rows = from.prepare("SELECT id, body, source FROM notes")?;
+                let mut rows = rows.query([])?;
+                while let Some(r) = rows.next()? {
+                    let row: (String, String, Option<String>) = (r.get(0)?, r.get(1)?, r.get(2)?);
+                    // One that can't be read would keep the whole project from opening.
+                    serde_json::from_str::<NoteText>(&row.1)?;
+                    store.db.execute("INSERT INTO notes VALUES (?1, ?2, ?3)", params![row.0, row.1, row.2])?;
                 }
                 let mut rows = from.prepare("SELECT sha256, body FROM texts")?;
                 let mut rows = rows.query([])?;
@@ -1497,15 +1556,31 @@ impl Project {
 }
 
 fn rivals(one: Id, other: Id) -> What {
-    What::AddRival { explanations: [one.min(other), one.max(other)] }
+    What::AddRival { interpretations: [one.min(other), one.max(other)] }
 }
 
-fn first_version(memo: Id, title: String, text: String) -> What {
-    What::EditMemo {
-        memo,
-        set: Set::from([(Field::Title, title.into()), (Field::Text, text.into())]),
-        replaces: MEMO_FIELDS.iter().map(|f| (*f, vec![memo])).collect(),
+fn first_version(interpretation: Id, first: InterpretationEdit) -> What {
+    let InterpretationEdit { order, title, text, status } = first;
+    What::EditInterpretation {
+        interpretation,
+        set: Set::from([
+            (Field::Order, order.into()),
+            (Field::Title, title.into()),
+            (Field::Text, text.into()),
+            (Field::Status, status.into()),
+        ]),
+        replaces: INTERPRETATION_FIELDS.iter().map(|f| (*f, vec![interpretation])).collect(),
     }
+}
+
+/// `2027-01-08` as people write it.
+fn in_words(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+        "November", "December",
+    ];
+    let month: usize = date[5..7].parse().unwrap_or(1);
+    format!("{} {} {}", date[8..].trim_start_matches('0'), MONTHS[month - 1], &date[..4])
 }
 
 /// Now, but always after the last time, so that no two changes are identical.

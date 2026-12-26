@@ -1,13 +1,13 @@
-import type { Memo } from "./api";
+import type { Interpretation } from "./api";
 
-export function MentionedIn({ memos, onOpen }: { memos: Memo[]; onOpen: (id: string) => void }) {
-  if (memos.length === 0) return null;
+export function MentionedIn(props: { by: Interpretation[]; onOpen: (id: string) => void }) {
+  if (props.by.length === 0) return null;
   return (
     <p className="mentioned">
       Mentioned in{" "}
-      {memos.map((m) => (
-        <button key={m.id} onClick={() => onOpen(m.id)}>
-          {m.title}
+      {props.by.map((i) => (
+        <button key={i.id} onClick={() => props.onOpen(i.id)}>
+          {i.title}
         </button>
       ))}
     </p>

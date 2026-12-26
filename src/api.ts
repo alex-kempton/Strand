@@ -13,12 +13,12 @@ export interface Source {
   pages: number[];
   added_by: string;
   added_at: string;
+  /** For a field note that was written in Strand. */
+  note: { date: string; place: string } | null;
 }
 export type Field =
   | "name" | "definition" | "colour" | "parent"
-  | "title" | "text"
-  | "statement" | "status"
-  | "answer";
+  | "order" | "title" | "text" | "status";
 /** The current versions of each field. Editing sends back which ones were seen. */
 export type Heads = Partial<Record<Field, string[]>>;
 /** Why something a colleague deleted is still here. */
@@ -47,50 +47,34 @@ export interface Coding {
   quote: string;
   created_at: string;
 }
-/** What someone made of a passage at one moment. */
-export interface Reading {
-  id: string;
-  source: string;
-  coder: string;
-  start: number;
-  end: number;
-  quote: string;
-  text: string;
-  created_at: string;
-}
-export interface Memo {
-  id: string;
+export type Order = "first" | "second";
+export interface InterpretationEdit {
+  /** What something means to the people studied, or what someone thinks is going on. */
+  order: Order;
   title: string;
-  created_by: string;
-  created_at: string;
   text: string;
-  heads: Heads;
-  kept: KeptDespite | null;
-}
-export interface ExplanationEdit {
-  statement: string;
-  /** `considering`, `holding` or `rejected`, and on the lines below it why. */
+  /** See `readStatus`. */
   status: string;
 }
-/** What someone thinks is going on. Always provisional. */
-export interface Explanation extends ExplanationEdit {
+/** Always provisional. */
+export interface Interpretation extends InterpretationEdit {
   id: string;
   created_by: string;
   created_at: string;
   heads: Heads;
   kept: KeptDespite | null;
 }
-/** Two explanations of the same thing. */
+/** Two interpretations of the same thing. */
 export interface Rival {
   id: string;
-  explanations: [string, string];
+  interpretations: [string, string];
   coder: string;
 }
 export type Bearing = "supports" | "challenges" | "unsure";
-/** A passage that bears on an explanation. */
+/** A passage that bears on an interpretation. */
 export interface Evidence {
   id: string;
-  explanation: string;
+  interpretation: string;
   source: string;
   coder: string;
   start: number;
@@ -100,29 +84,24 @@ export interface Evidence {
   why: string;
   created_at: string;
 }
-/** A passage that doesn't fit what someone expected. */
-export interface Puzzle {
-  id: string;
-  source: string;
-  coder: string;
-  start: number;
-  end: number;
-  quote: string;
+export interface NoteText {
+  title: string;
+  /** `2027-01-08`, or empty. */
+  date: string;
+  place: string;
   text: string;
-  created_at: string;
-  /** `null` while it is open. See `standing`. */
-  answer: string | null;
-  heads: Heads;
 }
-/** What someone had in front of them when they started editing. */
-export type MemoBefore = Pick<Memo, "title" | "text" | "heads">;
+/** A field note that is still being written. Only on this computer. */
+export interface Draft extends NoteText {
+  id: string;
+}
 /** People changed the same thing without seeing each other's change. */
 export interface Decision {
   item: string;
   field: Field;
   subject: string;
   versions: Version[];
-  /** For the text of memos: all versions in one. */
+  /** For the text of interpretations: all versions in one. */
   all: string | null;
 }
 export interface Version {
@@ -144,17 +123,16 @@ export interface Snapshot {
   sources: Source[];
   codes: Code[];
   codings: Coding[];
-  memos: Memo[];
-  readings: Reading[];
-  explanations: Explanation[];
+  interpretations: Interpretation[];
   rivals: Rival[];
   evidence: Evidence[];
-  puzzles: Puzzle[];
   decisions: Decision[];
   notices: { item: string; text: string }[];
-  /** Memos that exist only on this computer. */
+  /** The latest first. */
+  drafts: Draft[];
+  /** Interpretations that exist only on this computer. */
   private: string[];
-  /** Sources and memos that were never shared, so they can still be taken back. */
+  /** Sources and interpretations that were never shared, so they can still be taken back. */
   unsent: string[];
   /** Sources whose PDF isn't on this computer yet. */
   without_pdf: string[];
@@ -168,7 +146,8 @@ export interface Kept {
   path: string;
   name: string;
   unshared: number;
-  private_memos: number;
+  /** Private interpretations and unfinished field notes. */
+  private: number;
   has_folder: boolean;
   /** Made with an earlier version of Strand. */
   old: boolean;
@@ -214,7 +193,7 @@ export const api = {
   updateCode: (id: string, edit: CodeEdit, before: CodeEdit, heads: Heads) =>
     invoke<Snapshot>("update_code", { id, edit, before, heads }),
   deleteCode: (id: string) => invoke<Snapshot>("delete_code", { id }),
-  /** Keep a code, memo or explanation that a colleague deleted. */
+  /** Keep a code or interpretation that a colleague deleted. */
   keep: (id: string) => invoke<Snapshot>("keep", { id }),
   decide: (d: Decision, value: string | null) =>
     invoke<Snapshot>("decide", {
@@ -226,33 +205,26 @@ export const api = {
   addCoding: (source: string, code: string, start: number, end: number, quote: string) =>
     invoke<Snapshot>("add_coding", { source, code, start, end, quote }),
   removeCoding: (id: string) => invoke<Snapshot>("remove_coding", { id }),
-  addReading: (source: string, start: number, end: number, quote: string, text: string) =>
-    invoke<Snapshot>("add_reading", { source, start, end, quote, text }),
-  removeReading: (id: string) => invoke<Snapshot>("remove_reading", { id }),
-  addExplanation: (statement: string, rivalOf: string | null) =>
-    invoke<[string, Snapshot]>("add_explanation", { statement, rivalOf }),
-  updateExplanation: (id: string, edit: ExplanationEdit, before: ExplanationEdit, heads: Heads) =>
-    invoke<Snapshot>("update_explanation", { id, edit, before, heads }),
-  deleteExplanation: (id: string) => invoke<Snapshot>("delete_explanation", { id }),
+  addInterpretation: (order: Order, title: string, text: string, isPrivate: boolean, rivalOf: string | null) =>
+    invoke<[string, Snapshot]>("add_interpretation", { order, title, text, private: isPrivate, rivalOf }),
+  /** Also returns the versions that now hold exactly what was typed. */
+  updateInterpretation: (id: string, edit: InterpretationEdit, before: InterpretationEdit, heads: Heads) =>
+    invoke<[Heads, Snapshot]>("update_interpretation", { id, edit, before, heads }),
+  setPrivate: (id: string, isPrivate: boolean) =>
+    invoke<Snapshot>("set_private", { id, private: isPrivate }),
+  deleteInterpretation: (id: string) => invoke<Snapshot>("delete_interpretation", { id }),
   addRival: (one: string, other: string) => invoke<Snapshot>("add_rival", { one, other }),
   removeRival: (id: string) => invoke<Snapshot>("remove_rival", { id }),
   addEvidence: (
-    explanation: string, source: string, start: number, end: number, quote: string, bearing: Bearing, why: string,
-  ) => invoke<Snapshot>("add_evidence", { explanation, source, start, end, quote, bearing, why }),
+    interpretation: string, source: string, start: number, end: number, quote: string, bearing: Bearing, why: string,
+  ) => invoke<Snapshot>("add_evidence", { interpretation, source, start, end, quote, bearing, why }),
   removeEvidence: (id: string) => invoke<Snapshot>("remove_evidence", { id }),
-  addPuzzle: (source: string, start: number, end: number, quote: string, text: string) =>
-    invoke<Snapshot>("add_puzzle", { source, start, end, quote, text }),
-  /** Close a puzzle, or open it again with `null`. */
-  answerPuzzle: (id: string, answer: string | null, heads: Heads) =>
-    invoke<Snapshot>("answer_puzzle", { id, answer, heads }),
-  removePuzzle: (id: string) => invoke<Snapshot>("remove_puzzle", { id }),
-  addMemo: (title: string, text: string) => invoke<[string, Snapshot]>("add_memo", { title, text }),
-  /** Also returns the versions that now hold exactly what was typed. */
-  updateMemo: (id: string, title: string, text: string, before: MemoBefore) =>
-    invoke<[Heads, Snapshot]>("update_memo", { id, title, text, before }),
-  setPrivate: (id: string, isPrivate: boolean) =>
-    invoke<Snapshot>("set_private", { id, private: isPrivate }),
-  deleteMemo: (id: string) => invoke<Snapshot>("delete_memo", { id }),
+  addNote: (note: NoteText) => invoke<[string, Snapshot]>("add_note", { note }),
+  updateNote: (id: string, note: NoteText) => invoke<Snapshot>("update_note", { id, note }),
+  deleteNote: (id: string) => invoke<Snapshot>("delete_note", { id }),
+  /** Make a field note into a PDF. Returns the source it became. */
+  finishNote: (id: string) => invoke<[string, Snapshot]>("finish_note", { id }),
+  reopenNote: (source: string) => invoke<[string, Snapshot]>("reopen_note", { source }),
   history: (item: string | null) => invoke<HistoryEntry[]>("history", { item }),
   connect: (folder: string) => invoke<Snapshot>("connect", { folder }),
   share: (note: string) => invoke<[number, Snapshot]>("share", { note }),

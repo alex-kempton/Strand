@@ -49,13 +49,13 @@ export function Welcome(props: {
 
   const projects = home.projects.filter((p) => !p.old);
   const old = [...home.projects.filter((p) => p.old), ...earlier()];
-  const only = removing && (removing.unshared > 0 || removing.private_memos > 0 || !removing.has_folder);
+  const only = removing && (removing.unshared > 0 || removing.private > 0 || !removing.has_folder);
   const tabs: Mode[] = home.can_share ? ["open", "new", "join", "restore"] : ["open", "new", "restore"];
 
   return (
     <div className="welcome">
       <h1>Strand</h1>
-      <p>Code texts together. Every annotation is kept, and every change has a history.</p>
+      <p>Interpret texts together. Everything stays close to its source, and every change has a history.</p>
       <div className="tabs" role="tablist">
         {tabs.map((m) => (
           <button key={m} role="tab" aria-selected={mode === m} onClick={() => setMode(m)}>
@@ -158,7 +158,7 @@ export function Welcome(props: {
             {!removing.has_folder
               ? "This project was never shared, so this is the only copy. It will be lost for good unless you have a backup."
               : only
-                ? "It holds private memos or work you haven't shared. That will be lost for good unless you have a backup."
+                ? "It holds private or unfinished texts, or work you haven't shared. That will be lost for good unless you have a backup."
                 : "Your work is safe in the shared folder, and you can join the project again."}
           </p>
           <div className="actions">

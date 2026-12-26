@@ -14,7 +14,7 @@ export function CodeView(props: {
   onSnap: (snap: Snapshot) => void;
   onDeleted: () => void;
   onOpen: (source: string, at: number) => void;
-  onOpenMemo: (id: string) => void;
+  onOpenInterpretation: (id: string) => void;
 }) {
   const { code, snap, run } = props;
   const [edits, setEdits] = useState<Partial<CodeEdit>>({});
@@ -141,7 +141,7 @@ export function CodeView(props: {
         </div>
       </form>
       {history && <HistoryList entries={history} />}
-      <MentionedIn memos={mentionedIn(snap.memos, "code", code.id)} onOpen={props.onOpenMemo} />
+      <MentionedIn by={mentionedIn(snap.interpretations, "code", code.id)} onOpen={props.onOpenInterpretation} />
 
       <h2>
         {codings.length} {codings.length === 1 ? "passage" : "passages"}

@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::change::{
-    as_id, explained_by, Field, Heads, What, CODE_FIELDS, EXPLANATION_FIELDS, MEMO_FIELDS, PUZZLE_FIELDS,
-};
+use crate::change::{as_id, Field, Heads, What, CODE_FIELDS, INTERPRETATION_FIELDS};
 use crate::id::Id;
 use crate::known::Known;
 use crate::model::*;
@@ -18,7 +16,7 @@ const DEEPEST: usize = 100;
 
 type Current<'a> = HashMap<(Id, Field), Vec<Id>>;
 
-/// With `private`, including the memos that exist only on this computer.
+/// With `private`, including what exists only on this computer.
 pub(crate) fn work_out(known: &Known, private: bool) -> State {
     let usable: Vec<_> =
         known.usable().filter(|(id, _)| private || !known.is_private(*id)).collect();
@@ -32,12 +30,9 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
         .collect();
     let mut texts: HashMap<Id, &[char]> = HashMap::new();
     let mut codes = Vec::new();
-    let mut memos = Vec::new();
-    let mut readings = Vec::new();
-    let mut explanations = Vec::new();
+    let mut interpretations = Vec::new();
     let mut rivals: BTreeMap<([Id; 2], Id), Id> = BTreeMap::new();
     let mut evidence = Vec::new();
-    let mut puzzles = Vec::new();
 
     for (id, change) in &usable {
         let (id, at) = (*id, &change.at);
@@ -45,7 +40,7 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
         match &change.what {
             What::CreateProject { name } => state.name = name.clone(),
             What::AddPerson { name } => state.coders.push(Coder { id, name: name.clone() }),
-            What::AddSource { title, pdf, sha256, length, pages, .. } => {
+            What::AddSource { title, pdf, sha256, length, pages, note, .. } => {
                 texts.insert(id, known.text(*sha256).unwrap_or_default());
                 state.sources.push(Source {
                     id,
@@ -56,27 +51,21 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
                     pages: pages.clone(),
                     added_by: by,
                     added_at: at.clone(),
+                    note: note.clone(),
                 });
             }
             What::AddCode { .. } => codes.push(id),
-            What::AddMemo {} => memos.push((id, by, at)),
+            What::AddInterpretation {} => interpretations.push((id, by, at)),
             What::AddCoding { source, code, start, end } if !removed.contains(&id) => {
                 codings.entry((*source, *start, *end, *code, by)).or_default().push(id);
             }
-            What::AddReading { source, start, end, text } if !removed.contains(&id) => {
-                readings.push((id, by, *source, *start, *end, text, at));
-            }
-            What::AddExplanation { .. } => explanations.push((id, by, at)),
-            What::AddRival { explanations } if !removed.contains(&id) => {
+            What::AddRival { interpretations } if !removed.contains(&id) => {
                 // Shown once, also if someone did this on two computers.
-                let first = rivals.entry((*explanations, by)).or_insert(id);
+                let first = rivals.entry((*interpretations, by)).or_insert(id);
                 *first = id.min(*first);
             }
-            What::AddEvidence { explanation, source, start, end, bearing, why } if !removed.contains(&id) => {
-                evidence.push((id, by, *explanation, *source, *start, *end, *bearing, why, at));
-            }
-            What::AddPuzzle { source, start, end, text } if !removed.contains(&id) => {
-                puzzles.push((id, by, *source, *start, *end, text, at));
+            What::AddEvidence { interpretation, source, start, end, bearing, why } if !removed.contains(&id) => {
+                evidence.push((id, by, *interpretation, *source, *start, *end, *bearing, why, at));
             }
             _ => {}
         }
@@ -99,27 +88,12 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
             all,
         });
     }
-    for (id, coder, source, start, end, text, at) in readings {
-        state.readings.push(Reading {
-            id,
-            source,
-            coder,
-            start,
-            end,
-            quote: quote(&source, start, end),
-            text: text.clone(),
-            created_at: at.clone(),
-        });
-    }
     let fields = Fields { known, current: &current };
     fields.codes(&codes, &mut state);
-    for (id, by, at) in memos {
-        fields.memo(id, by, at, &mut state);
-    }
-    for (id, coder, explanation, source, start, end, bearing, why, at) in evidence {
-        state.thinking.evidence.push(Evidence {
+    for (id, coder, interpretation, source, start, end, bearing, why, at) in evidence {
+        state.evidence.push(Evidence {
             id,
-            explanation,
+            interpretation,
             source,
             coder,
             start,
@@ -130,33 +104,14 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
             created_at: at.clone(),
         });
     }
-    let mut used: HashSet<Id> = state.thinking.evidence.iter().map(|e| e.explanation).collect();
-    for (id, coder, source, start, end, text, at) in puzzles {
-        let answers = fields.groups(id, Field::Answer);
-        if answers.len() > 1 {
-            state.decisions.push(fields.decision(id, Field::Answer, &beginning(text), &answers));
-        }
-        used.extend(answers.iter().filter_map(|a| explained_by(&a.value)));
-        state.thinking.puzzles.push(Puzzle {
-            id,
-            source,
-            coder,
-            start,
-            end,
-            quote: quote(&source, start, end),
-            text: text.clone(),
-            created_at: at.clone(),
-            answer: answers[0].value.as_str().map(String::from),
-            heads: fields.heads(id, &PUZZLE_FIELDS),
-        });
+    let used: HashSet<Id> = state.evidence.iter().map(|e| e.interpretation).collect();
+    for (id, by, at) in interpretations {
+        fields.interpretation(id, by, at, used.contains(&id), &mut state);
     }
-    for (id, by, at) in explanations {
-        fields.explanation(id, by, at, used.contains(&id), &mut state);
-    }
-    let here: HashSet<Id> = state.thinking.explanations.iter().map(|e| e.id).collect();
-    for ((explanations, coder), id) in rivals {
-        if explanations.iter().all(|e| here.contains(e)) {
-            state.thinking.rivals.push(Rival { id, explanations, coder });
+    let here: HashSet<Id> = state.interpretations.iter().map(|i| i.id).collect();
+    for ((interpretations, coder), id) in rivals {
+        if interpretations.iter().all(|i| here.contains(i)) {
+            state.rivals.push(Rival { id, interpretations, coder });
         }
     }
 
@@ -164,27 +119,12 @@ pub(crate) fn work_out(known: &Known, private: bool) -> State {
     state.coders.sort_by_key(|c| (name(&c.name), c.id));
     state.sources.sort_by_key(|s| (name(&s.title), s.id));
     state.codes.sort_by_key(|c| (name(&c.name), c.id));
-    state.memos.sort_by_key(|m| (name(&m.title), m.id));
-    state.readings.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
-    let Thinking { explanations, rivals, evidence, puzzles } = &mut state.thinking;
-    explanations.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
-    rivals.sort_by_key(|r| r.id);
-    evidence.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
-    puzzles.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
+    state.interpretations.sort_by_key(|i| (name(&i.title), i.id));
+    state.rivals.sort_by_key(|r| r.id);
+    state.evidence.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
     state.decisions.sort_by_key(|d| (d.item, d.field));
     state.notices.sort_by(|a, b| (a.item, &a.text).cmp(&(b.item, &b.text)));
     state
-}
-
-/// The start of a text, to recognise it by.
-pub(crate) fn beginning(text: &str) -> String {
-    const LONGEST: usize = 80;
-    let line = text.lines().next().unwrap_or_default();
-    let mut short: String = line.chars().take(LONGEST).collect();
-    if short.len() < text.len() {
-        short.push('\u{2026}');
-    }
-    short
 }
 
 /// For each field of everything that can be edited, the versions nothing else replaces.
@@ -200,9 +140,7 @@ fn current(usable: &[(Id, &crate::change::Change)]) -> Current<'static> {
         let (of, fields): (Id, Vec<Field>) = match (&change.what, change.edits()) {
             (_, Some((of, replaces))) => (of, replaces.keys().copied().collect()),
             (What::AddCode { .. }, _) => (*id, CODE_FIELDS.into()),
-            (What::AddMemo {}, _) => (*id, MEMO_FIELDS.into()),
-            (What::AddExplanation { .. }, _) => (*id, EXPLANATION_FIELDS.into()),
-            (What::AddPuzzle { .. }, _) => (*id, PUZZLE_FIELDS.into()),
+            (What::AddInterpretation {}, _) => (*id, INTERPRETATION_FIELDS.into()),
             _ => continue,
         };
         for field in fields {
@@ -371,57 +309,35 @@ impl Fields<'_> {
         state.codes = codes.into_values().collect();
     }
 
-    // ---- explanations --------------------------------------------------------
+    // ---- interpretations -------------------------------------------------------
 
-    /// Like a code, a deleted explanation stays while something builds on it.
-    fn explanation(&self, id: Id, by: Id, at: &str, used: bool, state: &mut State) {
-        if !used && self.is_deleted(id, &EXPLANATION_FIELDS) {
+    /// Like a code, a deleted interpretation stays while someone's evidence builds on it.
+    fn interpretation(&self, id: Id, by: Id, at: &str, used: bool, state: &mut State) {
+        if !used && self.is_deleted(id, &INTERPRETATION_FIELDS) {
             return;
         }
-        let [statements, statuses] = EXPLANATION_FIELDS.map(|f| self.groups(id, f));
         let text = |g: &Group| g.value.as_str().unwrap_or_default().to_string();
-        let statement = text(&statements[0]);
-        for (field, groups) in [(Field::Statement, &statements), (Field::Status, &statuses)] {
+        let [orders, titles, texts, statuses] = INTERPRETATION_FIELDS.map(|f| self.groups(id, f));
+        let title = text(&titles[0]);
+        for (field, groups) in [(Field::Order, &orders), (Field::Title, &titles), (Field::Status, &statuses)] {
             if groups.len() > 1 {
-                state.decisions.push(self.decision(id, field, &beginning(&statement), groups));
+                state.decisions.push(self.decision(id, field, &title, groups));
             }
         }
-        state.thinking.explanations.push(Explanation {
-            id,
-            statement,
-            status: text(&statuses[0]),
-            created_by: by,
-            created_at: at.to_string(),
-            heads: self.heads(id, &EXPLANATION_FIELDS),
-            kept: self.kept(id, &EXPLANATION_FIELDS),
-        });
-    }
-
-    // ---- memos ---------------------------------------------------------------
-
-    fn memo(&self, id: Id, by: Id, at: &str, state: &mut State) {
-        if self.is_deleted(id, &MEMO_FIELDS) {
-            return;
-        }
-        let text = |g: &Group| g.value.as_str().unwrap_or_default().to_string();
-        let titles = self.groups(id, Field::Title);
-        let title = text(&titles[0]);
-        if titles.len() > 1 {
-            state.decisions.push(self.decision(id, Field::Title, &title, &titles));
-        }
-        let texts = self.groups(id, Field::Text);
         let combined = self.combined(&texts, 0, &mut HashMap::new());
         if combined.is_none() {
             state.decisions.push(self.decision(id, Field::Text, &title, &texts));
         }
-        state.memos.push(Memo {
+        state.interpretations.push(Interpretation {
             id,
+            order: text(&orders[0]),
             title,
             text: combined.unwrap_or_else(|| text(&texts[0])),
+            status: text(&statuses[0]),
             created_by: by,
             created_at: at.to_string(),
-            heads: self.heads(id, &MEMO_FIELDS),
-            kept: self.kept(id, &MEMO_FIELDS),
+            heads: self.heads(id, &INTERPRETATION_FIELDS),
+            kept: self.kept(id, &INTERPRETATION_FIELDS),
         });
     }
 

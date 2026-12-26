@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alignPage, isFound, passageOf, runsOn, type Aligned } from "./align";
 import type { Run } from "./App";
-import { api, problem, type Bearing, type Coding, type Evidence, type Memo, type Puzzle, type Reading, type Snapshot, type Source } from "./api";
+import { api, problem, type Bearing, type Coding, type Evidence, type Interpretation, type Order, type Snapshot, type Source } from "./api";
 import { flatten, nextColour } from "./CodeTree";
 import { shownVersion } from "./Decisions";
-import { BEARING_COLOURS } from "./explain";
+import { BEARING_COLOURS, titled } from "./interpret";
 import { addBlock, mentionedIn, quoteBlock, quotedPassages, type Quoted } from "./links";
 import { MentionedIn } from "./MentionedIn";
-import { PassageThinking, type Adding } from "./PassageThinking";
-import { Readings, type Passage } from "./Readings";
+import { PassagePanel, type Passage } from "./PassagePanel";
 import { toCodePoints, toUtf16 } from "./offsets";
 import { dress, PdfPages, selectedOn, usePdf, type Layer } from "./PdfPages";
 import { Resizer, type SideBar } from "./SideBar";
@@ -25,13 +24,12 @@ interface Picked {
 /** Something marked in the text. */
 type Mark = { id: string; start: number; end: number } & (
   | { kind: "coding"; coding: Coding }
-  | { kind: "reading" | "puzzle" }
   | { kind: "evidence"; bearing: Bearing }
   | { kind: "quoted"; quoted: Quoted }
 );
 
-// The memo last quoted into, offered first next time.
-let lastMemo: string | null = null;
+// What was last quoted into, offered first next time.
+let lastQuoted: string | null = null;
 
 /** The most specific of some overlapping passages. */
 function shortest(marks: Mark[]): { start: number; end: number } | null {
@@ -73,28 +71,27 @@ export function Reader(props: {
   visit?: number;
   snap: Snapshot;
   codings: Coding[];
-  readings: Reading[];
   evidence: Evidence[];
-  puzzles: Puzzle[];
   run: Run;
   /** The sidebar about a passage. */
   details: SideBar;
-  /** Quote straight into the memo open beside this. */
+  /** Quote straight into what is open beside this. */
   quoteBeside?: (block: string, focus: boolean) => Promise<void>;
   onSnap: (snap: Snapshot) => void;
-  onOpenMemo: (id: string) => void;
-  onOpenExplanation: (id: string) => void;
+  onOpen: (id: string) => void;
+  /** A finished field note is being written in again. */
+  onReopened: (draft: string, snap: Snapshot) => void;
 }) {
-  const { source, snap, codings, readings, evidence, puzzles, run, onSnap } = props;
+  const { source, snap, codings, evidence, run, onSnap } = props;
   const [text, setText] = useState<string | null>(null);
   const [damaged, setDamaged] = useState<string | null>(null);
   const [picked, setPicked] = useState<Picked | null>(null);
   const [shown, setShown] = useState<string[]>([]);
   // The passage being read closely, which may not be marked yet.
   const [focus, setFocus] = useState<{ start: number; end: number } | null>(null);
-  const [adding, setAdding] = useState<Adding>(null);
-  const [removing, setRemoving] = useState(false);
-  const [quotedIn, setQuotedIn] = useState<Memo | null>(null);
+  const [adding, setAdding] = useState<Order | null>(null);
+  const [asking, setAsking] = useState<"remove" | "reopen" | null>(null);
+  const [quotedIn, setQuotedIn] = useState<Interpretation | null>(null);
   // Selected by touch, waiting for the "Code this" button.
   const [touched, setTouched] = useState<Picked | null>(null);
   // Selected something that isn't in the text, such as a header.
@@ -120,18 +117,16 @@ export function Reader(props: {
   const marks = useMemo<Mark[]>(
     () => [
       ...codings.map((c) => ({ kind: "coding" as const, id: c.id, start: c.start, end: c.end, coding: c })),
-      ...readings.map((r) => ({ kind: "reading" as const, id: r.id, start: r.start, end: r.end })),
       ...evidence.map((e) => ({ kind: "evidence" as const, id: e.id, start: e.start, end: e.end, bearing: e.bearing })),
-      ...puzzles.map((p) => ({ kind: "puzzle" as const, id: p.id, start: p.start, end: p.end })),
-      ...quotedPassages(snap.memos, source).map((q) => ({
+      ...quotedPassages(snap.interpretations, source).map((q) => ({
         kind: "quoted" as const,
-        id: `${q.memo.id}:${q.start}-${q.end}`,
+        id: `${q.by.id}:${q.start}-${q.end}`,
         start: q.start,
         end: q.end,
         quoted: q,
       })),
     ],
-    [codings, readings, evidence, puzzles, snap.memos, source],
+    [codings, evidence, snap.interpretations, source],
   );
 
   const { spans, starts, focused } = useMemo(() => {
@@ -201,9 +196,7 @@ export function Reader(props: {
           names: [
             items.includes("pending") && "pending",
             has("quoted") && "quoted",
-            has("reading") && "read",
             has("evidence") && "bears",
-            has("puzzle") && "puzzling",
             items.includes("focus") && "focus",
           ].filter((n) => n !== false),
         };
@@ -325,7 +318,7 @@ export function Reader(props: {
   };
 
   /** Read the selection closely: show what is known about it, and room to add to that. */
-  const read = (then: Adding = null) => {
+  const read = (then: Order | null) => {
     if (!picked) return;
     setAdding(then);
     const passage = { start: toCodePoints(text, picked.start), end: toCodePoints(text, picked.end) };
@@ -335,7 +328,7 @@ export function Reader(props: {
     openDetails();
   };
 
-  /** Quote the selection in the memo beside this. */
+  /** Quote the selection in what is open beside this. */
   const quoteHere = async () => {
     if (!picked || !props.quoteBeside) return;
     const { start, end } = picked;
@@ -346,26 +339,27 @@ export function Reader(props: {
     await props.quoteBeside(block, pointer.current === "mouse");
   };
 
-  /** Quote the selection in a memo, or in a new one with the given title. */
-  const quote = async (memo: Memo | { create: string }) => {
+  /** Quote the selection in an interpretation, or in a new one with the given title. */
+  const quote = async (into: Interpretation | { create: string }) => {
     if (!picked) return;
     const { start, end } = picked;
     const [from, to] = [toCodePoints(text, start), toCodePoints(text, end)];
     const block = quoteBlock(text.slice(start, end), source, from, to);
     const done = await run(async () => {
-      if ("create" in memo) {
-        return api.addMemo(memo.create, addBlock("", block));
+      if ("create" in into) {
+        const { title, text } = titled(into.create);
+        return api.addInterpretation("first", title, addBlock(text, block), false, null);
       }
-      const now = shownVersion(memo, snap);
-      const [, after] = await api.updateMemo(memo.id, now.title, addBlock(now.text, block), now);
-      return [memo.id, after] as const;
+      const { heads, ...now } = shownVersion(into, snap);
+      const [, after] = await api.updateInterpretation(into.id, { ...now, text: addBlock(now.text, block) }, now, heads);
+      return [into.id, after] as const;
     });
     setPicked(null);
     if (!done) return;
     const [id, next] = done;
-    lastMemo = id;
+    lastQuoted = id;
     onSnap(next);
-    setQuotedIn(next.memos.find((m) => m.id === id) ?? null);
+    setQuotedIn(next.interpretations.find((i) => i.id === id) ?? null);
   };
 
   /** Show what is marked where someone clicked. */
@@ -383,6 +377,13 @@ export function Reader(props: {
   const quotes = chosen.flatMap((m) => (m.kind === "quoted" ? [m.quoted] : []));
   const passage: Passage | null =
     focus && focused ? { ...focus, quote: text.slice(focused.start, focused.end) } : null;
+  /** Everyone's, also if only someone's work is shown. */
+  const marked = [...snap.codings, ...snap.evidence].some((x) => x.source === source.id);
+  const reopen = async () => {
+    const done = await run(() => api.reopenNote(source.id));
+    setAsking(null);
+    if (done) props.onReopened(...done);
+  };
   const isHere = (r: { id: string; start: number; end: number }) =>
     shown.includes(r.id) || (r.start === focus?.start && r.end === focus.end);
 
@@ -396,10 +397,16 @@ export function Reader(props: {
         }}
       >
         <h1>{source.title}</h1>
-        <MentionedIn memos={mentionedIn(snap.memos, "source", source.id)} onOpen={props.onOpenMemo} />
+        <MentionedIn by={mentionedIn(snap.interpretations, "source", source.id)} onOpen={props.onOpen} />
         {snap.unsent.includes(source.id) && (
           <p className="unsent">
-            Not shared yet. <button onClick={() => setRemoving(true)}>Remove source…</button>
+            Not shared yet.{" "}
+            {source.note && (
+              <button id="reopen" onClick={() => (marked ? setAsking("reopen") : void reopen())}>
+                Go on writing{marked && "…"}
+              </button>
+            )}{" "}
+            <button onClick={() => setAsking("remove")}>{source.note ? "Delete field note…" : "Remove source…"}</button>
           </p>
         )}
         {error && <p className="error" role="alert">{error}</p>}
@@ -424,37 +431,24 @@ export function Reader(props: {
       <aside id="passage-details" aria-label="About this passage" className={passage ? "has-details" : undefined}>
         {!passage ? (
           <p className="hint">
-            Select words to code, annotate or quote them, to use them as evidence, or to note that they puzzle you.
-            Click a marked passage to return to it.
+            Select words to interpret, code or quote them. Click a marked passage to return to it.
           </p>
         ) : (
           <>
           <button className="close-details" onClick={leave}>
             Close
           </button>
-          <Readings
+          <PassagePanel
             key={`${passage.start}-${passage.end}`}
             source={source.id}
             passage={passage}
-            readings={readings.filter(isHere)}
-            closed={adding !== null}
-            snap={snap}
-            run={run}
-            onSnap={onSnap}
-          />
-          <PassageThinking
-            key={`${passage.start}-${passage.end} thinking`}
-            source={source.id}
-            passage={passage}
             evidence={evidence.filter(isHere)}
-            puzzles={puzzles.filter(isHere)}
             adding={adding}
             onAdding={setAdding}
             snap={snap}
             run={run}
             onSnap={onSnap}
-            onOpenExplanation={props.onOpenExplanation}
-            onOpenMemo={props.onOpenMemo}
+            onOpen={props.onOpen}
           />
           {details.length > 0 && <h2>Codes</h2>}
           <ul>
@@ -484,8 +478,8 @@ export function Reader(props: {
               <h2>Quoted in</h2>
               <ul className="quoted-in">
                 {quotes.map((q) => (
-                  <li key={`${q.memo.id}:${q.start}-${q.end}`}>
-                    <button onClick={() => props.onOpenMemo(q.memo.id)}>{q.memo.title}</button>
+                  <li key={`${q.by.id}:${q.start}-${q.end}`}>
+                    <button onClick={() => props.onOpen(q.by.id)}>{q.by.title}</button>
                   </li>
                 ))}
               </ul>
@@ -495,23 +489,37 @@ export function Reader(props: {
         )}
       </aside>
       {props.details.open && <Resizer side="right" label="Width of the details" {...props.details.resizer} />}
-      {removing && (
-        <Dialog title={`Remove “${source.title}”?`} onClose={() => setRemoving(false)}>
+      {asking === "reopen" && (
+        <Dialog title="Go on writing?" onClose={() => setAsking(null)}>
           <p>
-            The PDF, and all coding, annotations, evidence and puzzles in it, are deleted from this computer for good.
-            Memos that quote it keep the words they quoted, so check those too.
+            Its text may change, so the codes and links to interpretations in it are taken away. Interpretations
+            that quote it keep the words they quoted.
           </p>
           <div className="actions">
-            <button onClick={() => setRemoving(false)}>Keep it</button>
+            <button onClick={() => setAsking(null)}>Leave it as it is</button>
+            <button className="danger" id="reopen-now" onClick={reopen}>
+              Go on writing
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {asking === "remove" && (
+        <Dialog title={`Remove “${source.title}”?`} onClose={() => setAsking(null)}>
+          <p>
+            {source.note ? "The field note" : "The PDF"}, with all codes and links to interpretations in it, is deleted
+            from this computer for good. Interpretations that quote it keep the words they quoted, so check those too.
+          </p>
+          <div className="actions">
+            <button onClick={() => setAsking(null)}>Keep it</button>
             <button
               className="danger"
               onClick={async () => {
                 const next = await run(() => api.removeSource(source.id));
-                setRemoving(false);
+                setAsking(null);
                 if (next) onSnap(next);
               }}
             >
-              Remove source
+              {source.note ? "Delete field note" : "Remove source"}
             </button>
           </div>
         </Dialog>
@@ -519,7 +527,7 @@ export function Reader(props: {
       {quotedIn && (
         <div className="toast" role="status">
           <span>Quoted in “{quotedIn.title}”</span>
-          <button onClick={() => props.onOpenMemo(quotedIn.id)}>Open memo</button>
+          <button onClick={() => props.onOpen(quotedIn.id)}>Open</button>
           <button onClick={() => setQuotedIn(null)}>Dismiss</button>
         </div>
       )}
@@ -557,10 +565,10 @@ function CodePicker(props: {
   /** Opened by touch: leave the on-screen keyboard down until asked for. */
   touch: boolean;
   onPick: (code: string | { create: string }) => void;
-  onQuote: (memo: Memo | { create: string }) => void;
-  /** Quote in the memo that is open beside, without asking which. */
+  onQuote: (into: Interpretation | { create: string }) => void;
+  /** Quote in what is open beside, without asking where. */
   onQuoteHere?: () => void;
-  onRead: (then?: Adding) => void;
+  onRead: (then: Order) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -570,18 +578,18 @@ function CodePicker(props: {
   const wanted = query.trim().toLowerCase();
   const has = (name: string) => name.toLowerCase().includes(wanted);
   const options: { key: string; label: string; colour?: string; pick: () => void }[] = quoting
-    ? [...props.snap.memos]
-        .sort((a, b) => Number(b.id === lastMemo) - Number(a.id === lastMemo))
-        .filter((m) => has(m.title))
-        .map((m) => ({ key: m.id, label: m.title, pick: () => props.onQuote(m) }))
+    ? [...props.snap.interpretations]
+        .sort((a, b) => Number(b.id === lastQuoted) - Number(a.id === lastQuoted))
+        .filter((i) => has(i.title))
+        .map((i) => ({ key: i.id, label: i.title, pick: () => props.onQuote(i) }))
     : flatten(props.snap.codes)
         .filter(({ code }) => has(code.name))
         .map(({ code: c }) => ({ key: c.id, label: c.name, colour: c.colour, pick: () => props.onPick(c.id) }));
-  const create = query.trim() || (quoting ? "Untitled memo" : "");
+  const create = query.trim() || (quoting ? "Untitled" : "");
   if (create && !options.some((o) => o.label.toLowerCase() === wanted)) {
     options.push({
       key: "new",
-      label: quoting ? `New memo “${create}”` : `Create “${create}”`,
+      label: quoting ? `New, first order: “${create}”` : `Create “${create}”`,
       pick: () => (quoting ? props.onQuote : props.onPick)({ create }),
     });
   }
@@ -615,8 +623,8 @@ function CodePicker(props: {
         aria-expanded="true"
         aria-controls="picker-options"
         aria-activedescendant={options[active] ? `option-${options[active].key}` : undefined}
-        aria-label={quoting ? "Quote in memo" : "Code this passage as"}
-        placeholder={quoting ? "Quote in memo…" : "Code this passage as…"}
+        aria-label={quoting ? "Quote in an interpretation" : "Code this passage as"}
+        placeholder={quoting ? "Quote in…" : "Code this passage as…"}
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);
@@ -646,8 +654,11 @@ function CodePicker(props: {
         ))}
       </ul>
       <div className="picker-actions">
-        <button className="write-reading" onClick={() => props.onRead()}>
-          Annotate
+        <button className="as-first" onClick={() => props.onRead("first")}>
+          First order…
+        </button>
+        <button className="as-second" onClick={() => props.onRead("second")}>
+          Second order…
         </button>
         <button
           className="switch"
@@ -659,13 +670,7 @@ function CodePicker(props: {
             if (!props.touch) box.current?.querySelector("input")?.focus();
           }}
         >
-          {quoting ? "Code it instead" : props.onQuoteHere ? "Quote beside" : "Quote in a memo…"}
-        </button>
-        <button className="as-evidence" onClick={() => props.onRead("evidence")}>
-          Use as evidence…
-        </button>
-        <button className="as-puzzle" onClick={() => props.onRead("puzzle")}>
-          This puzzles me…
+          {quoting ? "Code it instead" : props.onQuoteHere ? "Quote beside" : "Quote in…"}
         </button>
       </div>
     </div>

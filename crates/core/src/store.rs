@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
-use crate::change::{format_of, time_text, FORMAT, OLDEST};
+use crate::change::{time_text, FORMAT};
 use crate::error::{msg, Error, Result};
 use crate::folder::place;
 use crate::id::{random_name, Id};
@@ -17,13 +17,15 @@ const PDFS: &str = "pdfs";
 const KEEP_COPIES: usize = 5;
 
 /// `changes` is what may leave this computer; `private` never does. `old` marks
-/// earlier versions of a memo that was private until it was shared.
+/// earlier versions of an interpretation that was private until it was shared.
+/// `notes` holds field notes that are being written, and `source` what a finished one became.
 const TABLES: &str = "
     CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
     CREATE TABLE changes (
         id TEXT PRIMARY KEY, line TEXT NOT NULL,
         sent INTEGER NOT NULL, in_folder INTEGER NOT NULL, file TEXT) STRICT;
     CREATE TABLE private (id TEXT PRIMARY KEY, line TEXT NOT NULL, old INTEGER NOT NULL) STRICT;
+    CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL, source TEXT) STRICT;
     CREATE TABLE texts (sha256 TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
     CREATE TABLE files (
         name TEXT PRIMARY KEY, person TEXT NOT NULL, device TEXT NOT NULL,
@@ -62,7 +64,7 @@ impl Store {
         create_private_dir(root)?;
         let store = connect(root)?;
         store.db.execute_batch(TABLES)?;
-        store.set("format", &OLDEST.to_string())?;
+        store.set("format", &FORMAT.to_string())?;
         Ok(store)
     }
 
@@ -171,14 +173,6 @@ impl Store {
             "INSERT INTO changes VALUES (?1, ?2, 0, 0, NULL)"
         };
         self.db.prepare_cached(table)?.execute(params![id.to_string(), line])?;
-        self.mark_format(line)
-    }
-
-    /// An older Strand must not open a project that holds more than it knows.
-    fn mark_format(&self, line: &str) -> Result<()> {
-        if format_of(line) > OLDEST {
-            self.set("format", &FORMAT.to_string())?;
-        }
         Ok(())
     }
 
@@ -191,7 +185,7 @@ impl Store {
                     sent = 1, file = CASE in_folder WHEN 1 THEN file ELSE ?3 END, in_folder = 1",
             )?
             .execute(params![id.to_string(), line, file])?;
-        self.mark_format(line)
+        Ok(())
     }
 
     /// The share file a change came in.
@@ -204,6 +198,12 @@ impl Store {
         for table in ["changes", "private"] {
             self.db.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id.to_string()])?;
         }
+        Ok(())
+    }
+
+    /// Keep a private change for this computer's history only.
+    pub fn set_aside(&self, id: Id) -> Result<()> {
+        self.db.execute("UPDATE private SET old = 1 WHERE id = ?1", [id.to_string()])?;
         Ok(())
     }
 
@@ -247,6 +247,21 @@ impl Store {
     pub fn was_sent(&self, id: Id) -> Result<bool> {
         let sql = "SELECT sent FROM changes WHERE id = ?1";
         Ok(self.db.query_row(sql, [id.to_string()], |r| r.get(0)).optional()?.unwrap_or(false))
+    }
+
+    // ---- field notes ----------------------------------------------------------
+
+    /// Finished ones are left out.
+    pub fn notes(&self) -> Result<Vec<(String, String)>> {
+        let mut query = self.db.prepare("SELECT id, body FROM notes WHERE source IS NULL")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Once colleagues can have a field note, it can't be reopened.
+    pub fn drop_sent_notes(&self) -> Result<()> {
+        self.db.execute_batch("DELETE FROM notes WHERE source IN (SELECT id FROM changes WHERE sent = 1)")?;
+        Ok(())
     }
 
     // ---- texts ----------------------------------------------------------------
@@ -387,14 +402,14 @@ pub(crate) fn unshared(db: &Connection) -> Result<usize> {
     Ok(db.query_row(sql, [], |r| r.get::<_, i64>(0))? as usize)
 }
 
-pub(crate) fn check_format(db: &Connection) -> Result<u32> {
+pub(crate) fn check_format(db: &Connection) -> Result<()> {
     match setting(db, "format").ok().flatten().and_then(|f| f.parse::<u32>().ok()) {
-        Some(known @ OLDEST..=FORMAT) => Ok(known),
+        Some(FORMAT) => Ok(()),
         Some(newer) if newer > FORMAT => {
             msg("This project was made with a newer version of Strand. Please update.")
         }
-        Some(2) => msg(OLD_PROJECT),
-        _ => msg("That isn't a Strand project."),
+        Some(_) => msg(OLD_PROJECT),
+        None => msg("That isn't a Strand project."),
     }
 }
 
@@ -412,7 +427,8 @@ pub fn old_project(root: &Path) -> Option<String> {
     let id = setting(&db, "project").ok()??;
     let sql = "SELECT line FROM changes WHERE id = ?1";
     let line: String = db.query_row(sql, [id], |r| r.get(0)).ok()?;
-    (setting(&db, "format").ok()?? == "2").then(|| named(line.as_bytes()))?
+    let format: u32 = setting(&db, "format").ok()??.parse().ok()?;
+    (format < FORMAT).then(|| named(line.as_bytes()))?
 }
 
 pub(crate) const OLD_PROJECT: &str = "This project was made with an earlier version of Strand, \

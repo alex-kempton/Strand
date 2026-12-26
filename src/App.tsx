@@ -1,29 +1,30 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, problem, type HistoryEntry, type Home, type Snapshot } from "./api";
+import { api, problem, type HistoryEntry, type Home, type Order, type Snapshot } from "./api";
 import { BackupDialog } from "./BackupDialog";
 import { CodeTree } from "./CodeTree";
 import { CodeView } from "./CodeView";
 import { Waiting, waiting } from "./Decisions";
-import { ExplanationView, NewExplanation } from "./ExplanationView";
 import { Importer } from "./Importer";
+import { InterpretationView, NewInterpretation } from "./InterpretationView";
 import type { Target } from "./links";
-import type { Insert } from "./MemoEditor";
-import { MemoView } from "./MemoView";
+import { FieldNotes, Interpretations } from "./Lists";
+import { NoteView } from "./NoteView";
 import { Reader } from "./Reader";
 import { ShareDialog } from "./ShareDialog";
 import { Resizer, SideBarToggle, useSideBar } from "./SideBar";
-import { ThinkingLists } from "./ThinkingLists";
-import { changes, Dialog, when } from "./ui";
+import type { Insert } from "./TextEditor";
+import { changes, Dialog, today, when } from "./ui";
 import { Join, Welcome } from "./Welcome";
 
 export type View =
-  // `memo` is open beside it; `visit` makes every jump count, even to the same place.
-  | { kind: "source"; id: string; at?: number; visit?: number; memo?: string }
+  // `beside` is the interpretation open beside it; `visit` makes every jump count, even to the same place.
+  | { kind: "source"; id: string; at?: number; visit?: number; beside?: string }
   | { kind: "code"; id: string }
-  | { kind: "memo"; id: string }
-  // Without an ID, a new one.
-  | { kind: "explanation"; id?: string }
+  | { kind: "interpretation"; id: string }
+  | { kind: "new"; order: Order }
+  // A field note being written.
+  | { kind: "note"; id: string }
   | { kind: "import"; file: File }
   | null;
 
@@ -101,7 +102,7 @@ export function App() {
     };
   }, [path, folder, setSnap]);
 
-  // Set by an open memo: saves what has been typed so far, and says if it could.
+  // Set by an open text: saves what has been typed so far, and says if it could.
   const flush = useRef<(() => Promise<boolean>) | null>(null);
 
   const closeNow = useCallback(
@@ -136,49 +137,56 @@ export function App() {
     return () => void listening.then((stop) => stop());
   }, [close]);
 
-  // Set by an open memo: puts a quote where the user is writing.
+  // Set by an open text: puts a quote where the user is writing.
   const insert = useRef<Insert | null>(null);
 
   /** Show something, and on narrow screens get the list out of the way. */
   const go = (next: View) => {
     setView(next);
-    const beside = next?.kind === "source" && next.memo !== undefined;
-    if (window.innerWidth <= (beside ? 1300 : 1000)) list.tuck();
+    const both = next?.kind === "source" && next.beside !== undefined;
+    if (window.innerWidth <= (both ? 1300 : 1000)) list.tuck();
   };
 
-  // A memo open beside a source stays there until it is closed.
-  const beside = view?.kind === "source" ? view.memo : undefined;
-  const openSource = (id: string, at?: number, memo = beside) =>
-    go({ kind: "source", id, at, visit: Date.now(), memo });
-  const openExplanation = (id: string) => go({ kind: "explanation", id });
+  // What is open beside a source stays there until it is closed.
+  const beside = view?.kind === "source" ? view.beside : undefined;
+  const openSource = (id: string, at?: number, by = beside) =>
+    go({ kind: "source", id, at, visit: Date.now(), beside: by });
   /** Show someone's passage, also if only someone else's work was being shown. */
-  const openPassage = (source: string, at: number, by: string, memo = beside) => {
+  const openPassage = (from: string) => (source: string, at: number, by: string) => {
     if (coder && coder !== by) setCoder("");
-    openSource(source, at, memo);
+    openSource(source, at, from);
   };
-  const openMemo = (id: string) =>
-    go(view?.kind === "source" && view.memo ? { ...view, memo: id } : { kind: "memo", id });
+  const openInterpretation = (id: string) =>
+    go(view?.kind === "source" && view.beside ? { ...view, beside: id } : { kind: "interpretation", id });
   const openBeside = (id: string) =>
-    go(view?.kind === "source" ? { ...view, memo: id } : { kind: "memo", id });
-  /** From a memo, sources open beside it. */
+    go(view?.kind === "source" ? { ...view, beside: id } : { kind: "interpretation", id });
+  /** From an interpretation, sources open beside it. */
   const follow = (from: string) => (target: Target) => {
     if (target.kind === "passage") openSource(target.id, target.start, from);
     else if (target.kind === "source") openSource(target.id, undefined, from);
-    else if (target.kind === "memo") openMemo(target.id);
-    else if (target.kind === "explanation") openExplanation(target.id);
-    else if (target.kind === "puzzle") {
-      const puzzle = snap?.puzzles.find((p) => p.id === target.id);
-      if (puzzle) openPassage(puzzle.source, puzzle.start, puzzle.coder, from);
-    } else go({ kind: "code", id: target.id });
+    else if (target.kind === "interpretation") openInterpretation(target.id);
+    else go({ kind: "code", id: target.id });
   };
-  const addMemo = async (open: (id: string) => void) => {
+  const writeBeside = async (order: Order) => {
     const added = await run(async () => {
       await flush.current?.();
-      return api.addMemo("Untitled memo", "");
+      return api.addInterpretation(order, "Untitled", "", false, null);
     });
     if (added) {
       setSnap(added[1]);
-      open(added[0]);
+      openBeside(added[0]);
+    }
+  };
+  const addNote = async () => {
+    const added = await run(async () => {
+      await flush.current?.();
+      const empty = snap?.drafts.find((d) => !(d.title + d.place + d.text).trim());
+      if (empty) return [empty.id, null] as const;
+      return api.addNote({ title: "", date: today(), place: "", text: "" });
+    });
+    if (added) {
+      if (added[1]) setSnap(added[1]);
+      go({ kind: "note", id: added[0] });
     }
   };
 
@@ -203,15 +211,12 @@ export function App() {
   // Ignore a view whose item has gone (for example because a colleague deleted it).
   const source = view?.kind === "source" && snap.sources.find((s) => s.id === view.id);
   const code = view?.kind === "code" && snap.codes.find((c) => c.id === view.id);
-  const explanation = view?.kind === "explanation" && snap.explanations.find((e) => e.id === view.id);
-  const writing = view?.kind === "explanation" && view.id === undefined;
-  const memoId = view?.kind === "memo" ? view.id : beside;
-  const memo = memoId !== undefined && snap.memos.find((m) => m.id === memoId);
-  const split = Boolean(source && memo);
+  const note = view?.kind === "note" && snap.drafts.find((d) => d.id === view.id);
+  const writing = view?.kind === "interpretation" ? view.id : beside;
+  const interpretation = writing !== undefined && snap.interpretations.find((i) => i.id === writing);
+  const split = Boolean(source && interpretation);
   const codings = coder ? snap.codings.filter((c) => c.coder === coder) : snap.codings;
-  const readings = coder ? snap.readings.filter((r) => r.coder === coder) : snap.readings;
   const evidence = coder ? snap.evidence.filter((e) => e.coder === coder) : snap.evidence;
-  const puzzles = coder ? snap.puzzles.filter((p) => p.coder === coder) : snap.puzzles;
 
   if (view?.kind === "import") {
     return (
@@ -314,7 +319,7 @@ export function App() {
             </label>
           </div>
           <ul className="sources">
-            {snap.sources.map((s) => (
+            {snap.sources.filter((s) => !s.note).map((s) => (
               <li key={s.id}>
                 <button
                   aria-current={source && source.id === s.id ? "true" : undefined}
@@ -326,10 +331,23 @@ export function App() {
               </li>
             ))}
           </ul>
-          {snap.sources.length === 0 && (
+          {snap.sources.every((s) => s.note) && (
             <p className="hint">Add a PDF with text that can be selected. Take out names first.</p>
           )}
         </section>
+        <FieldNotes
+          snap={snap}
+          current={(note && note.id) || (source && source.id) || null}
+          onAdd={addNote}
+          onOpenDraft={(id) => go({ kind: "note", id })}
+          onOpenSource={(id) => openSource(id)}
+        />
+        <Interpretations
+          snap={snap}
+          current={interpretation ? interpretation.id : null}
+          onAdd={(order) => go({ kind: "new", order })}
+          onOpen={openInterpretation}
+        />
         <CodeTree
           snap={snap}
           codings={codings}
@@ -338,40 +356,6 @@ export function App() {
           onSnap={setSnap}
           onOpen={(id) => go({ kind: "code", id })}
         />
-        <ThinkingLists
-          snap={snap}
-          current={explanation ? explanation.id : null}
-          onAdd={() => go({ kind: "explanation" })}
-          onOpen={openExplanation}
-          onOpenPuzzle={(p) => openPassage(p.source, p.start, p.coder)}
-        />
-        <section>
-          <div className="section-head">
-            <h2>Memos</h2>
-            <button
-              className="plus"
-              title="Add a memo"
-              aria-label="Add a memo"
-              onClick={() => addMemo(openMemo)}
-            >
-              +
-            </button>
-          </div>
-          <ul className="memos">
-            {snap.memos.map((m) => (
-              <li key={m.id}>
-                <button
-                  aria-current={memo && memo.id === m.id ? "true" : undefined}
-                  onClick={() => openMemo(m.id)}
-                >
-                  <span className="label">{m.title}</span>
-                  {snap.private.includes(m.id) && <span className="tag">private</span>}
-                </button>
-              </li>
-            ))}
-          </ul>
-          {snap.memos.length === 0 && <p className="hint">Notes on your thinking, to share or to keep private.</p>}
-        </section>
       </nav>
       {list.open && <Resizer side="left" label="Width of the list" {...list.resizer} />}
 
@@ -382,7 +366,7 @@ export function App() {
               {split ? (
                 <button
                   id="close-source"
-                  onClick={() => memo && setView({ kind: "memo", id: memo.id })}
+                  onClick={() => interpretation && setView({ kind: "interpretation", id: interpretation.id })}
                 >
                   Close source
                 </button>
@@ -391,17 +375,18 @@ export function App() {
                   id="write-beside"
                   aria-label="Write alongside this source"
                   value=""
-                  onChange={(e) =>
-                    e.target.value === "new" ? void addMemo(openBeside) : openBeside(e.target.value)
+                  onChange={({ target: { value } }) =>
+                    value === "first" || value === "second" ? void writeBeside(value) : openBeside(value)
                   }
                 >
                   <option value="" disabled>
                     Write alongside…
                   </option>
-                  <option value="new">New memo</option>
-                  {snap.memos.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.title}
+                  <option value="first">New, first order</option>
+                  <option value="second">New, second order</option>
+                  {snap.interpretations.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.title}
                     </option>
                   ))}
                 </select>
@@ -423,9 +408,7 @@ export function App() {
               visit={view?.kind === "source" ? view.visit : undefined}
               snap={snap}
               codings={codings.filter((c) => c.source === source.id)}
-              readings={readings.filter((r) => r.source === source.id)}
               evidence={evidence.filter((e) => e.source === source.id)}
-              puzzles={puzzles.filter((p) => p.source === source.id)}
               run={run}
               details={details}
               quoteBeside={
@@ -437,8 +420,11 @@ export function App() {
                   : undefined
               }
               onSnap={setSnap}
-              onOpenMemo={openBeside}
-              onOpenExplanation={openExplanation}
+              onOpen={openBeside}
+              onReopened={(id, next) => {
+                setView({ kind: "note", id });
+                setSnap(next);
+              }}
             />
           </div>
         )}
@@ -452,62 +438,64 @@ export function App() {
             onSnap={setSnap}
             onDeleted={() => setView(null)}
             onOpen={(id, at) => openSource(id, at)}
-            onOpenMemo={openMemo}
+            onOpenInterpretation={openInterpretation}
           />
         )}
-        {explanation && (
-          <ExplanationView
-            key={explanation.id}
-            explanation={explanation}
-            snap={snap}
+        {note && (
+          <NoteView
+            key={note.id}
+            draft={note}
+            flush={flush}
+            shares={home.can_share}
             run={run}
             onSnap={setSnap}
             onDeleted={() => setView(null)}
-            onOpen={openExplanation}
-            onOpenPassage={openPassage}
-            onOpenMemo={openMemo}
+            onFinished={(id) => go({ kind: "source", id })}
           />
         )}
-        {writing && (
+        {view?.kind === "new" && (
           <div className="code-view">
-            <NewExplanation
+            <NewInterpretation
+              key={view.order}
               snap={snap}
+              order={view.order}
               run={run}
               onCancel={() => setView(null)}
               onAdded={(id, next) => {
                 setSnap(next);
-                openExplanation(id);
+                go({ kind: "interpretation", id });
               }}
             />
           </div>
         )}
-        {memo && (
-          <div className="pane" key="memo">
+        {interpretation && (
+          <div className="pane" key="interpretation">
             {split && (
               <div className="pane-head">
                 <button
-                  id="close-memo"
+                  id="close-writing"
                   onClick={() => source && setView({ kind: "source", id: source.id })}
                 >
-                  Close memo
+                  Close
                 </button>
               </div>
             )}
-            <MemoView
-              key={memo.id}
-              memo={memo}
+            <InterpretationView
+              key={interpretation.id}
+              interpretation={interpretation}
               snap={snap}
               run={run}
               flush={flush}
               insert={insert}
               onSnap={setSnap}
               onDeleted={() => setView(source ? { kind: "source", id: source.id } : null)}
-              onOpen={follow(memo.id)}
+              onOpen={follow(interpretation.id)}
+              onOpenPassage={openPassage(interpretation.id)}
             />
           </div>
         )}
-        {!source && !code && !memo && !explanation && !writing && (
-          <p className="empty">Choose a source to read, a code to see what it gathers, or a memo to write in.</p>
+        {!source && !code && !note && !interpretation && view?.kind !== "new" && (
+          <p className="empty">Choose a source to read, or an interpretation to write in.</p>
         )}
       </main>
 
@@ -523,20 +511,16 @@ export function App() {
             setDialog(null);
             go({ kind: "code", id });
           }}
-          onOpenMemo={(id) => {
+          onOpenInterpretation={(id) => {
             setDialog(null);
-            openMemo(id);
-          }}
-          onOpenExplanation={(id) => {
-            setDialog(null);
-            openExplanation(id);
+            openInterpretation(id);
           }}
           onClose={() => setDialog(null)}
         />
       )}
       {closing && (
         <Dialog
-          title={closing.unsaved ? "Your memo couldn't be saved" : "Close without sharing?"}
+          title={closing.unsaved ? "What you wrote couldn't be saved" : "Close without sharing?"}
           onClose={() => setClosing(null)}
         >
           <p>

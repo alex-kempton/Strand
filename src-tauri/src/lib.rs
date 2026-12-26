@@ -102,7 +102,8 @@ struct Kept {
     path: String,
     name: String,
     unshared: usize,
-    private_memos: usize,
+    /// Private interpretations and unfinished field notes.
+    private: usize,
     has_folder: bool,
     /// Only an earlier Strand can open it.
     old: bool,
@@ -129,7 +130,7 @@ fn home(handle: AppHandle) -> Reply<Home> {
                 path: shown,
                 name: glance.name,
                 unshared: glance.unshared,
-                private_memos: glance.private_memos,
+                private: glance.private,
                 has_folder: glance.has_folder,
                 old: false,
             });
@@ -138,7 +139,7 @@ fn home(handle: AppHandle) -> Reply<Home> {
                 path: shown,
                 name,
                 unshared: 0,
-                private_memos: 0,
+                private: 0,
                 has_folder: false,
                 old: true,
             });
@@ -301,7 +302,7 @@ fn delete_code(app: Shared, id: Id) -> Reply<Snapshot> {
     Ok(lock(&app).change(|p| p.delete_code(id))?.1)
 }
 
-/// Keep a code, memo or explanation that a colleague deleted.
+/// Keep a code or interpretation that a colleague deleted.
 #[tauri::command(async)]
 fn keep(app: Shared, id: Id) -> Reply<Snapshot> {
     Ok(lock(&app).change(|p| p.keep(id))?.1)
@@ -323,41 +324,36 @@ fn remove_coding(app: Shared, id: Id) -> Reply<Snapshot> {
 }
 
 #[tauri::command(async)]
-fn add_reading(
+fn add_interpretation(
     app: Shared,
-    source: Id,
-    start: usize,
-    end: usize,
-    quote: String,
+    order: String,
+    title: String,
     text: String,
-) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.add_reading(source, start, end, &quote, &text))?.1)
+    private: bool,
+    rival_of: Option<Id>,
+) -> Reply<(Id, Snapshot)> {
+    lock(&app).change(|p| p.add_interpretation(&order, &title, &text, private, rival_of))
 }
 
 #[tauri::command(async)]
-fn remove_reading(app: Shared, id: Id) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.remove_reading(id))?.1)
-}
-
-#[tauri::command(async)]
-fn add_explanation(app: Shared, statement: String, rival_of: Option<Id>) -> Reply<(Id, Snapshot)> {
-    lock(&app).change(|p| p.add_explanation(&statement, rival_of))
-}
-
-#[tauri::command(async)]
-fn update_explanation(
+fn update_interpretation(
     app: Shared,
     id: Id,
-    edit: ExplanationEdit,
-    before: ExplanationEdit,
+    edit: InterpretationEdit,
+    before: InterpretationEdit,
     heads: Heads,
-) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.update_explanation(id, edit, &before, &heads))?.1)
+) -> Reply<(Heads, Snapshot)> {
+    lock(&app).change(|p| p.update_interpretation(id, edit, &before, &heads))
 }
 
 #[tauri::command(async)]
-fn delete_explanation(app: Shared, id: Id) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.delete_explanation(id))?.1)
+fn set_private(app: Shared, id: Id, private: bool) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.set_private(id, private))?.1)
+}
+
+#[tauri::command(async)]
+fn delete_interpretation(app: Shared, id: Id) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.delete_interpretation(id))?.1)
 }
 
 #[tauri::command(async)]
@@ -374,7 +370,7 @@ fn remove_rival(app: Shared, id: Id) -> Reply<Snapshot> {
 #[allow(clippy::too_many_arguments)]
 fn add_evidence(
     app: Shared,
-    explanation: Id,
+    interpretation: Id,
     source: Id,
     start: usize,
     end: usize,
@@ -382,7 +378,7 @@ fn add_evidence(
     bearing: Bearing,
     why: String,
 ) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.add_evidence(explanation, source, start, end, &quote, bearing, &why))?.1)
+    Ok(lock(&app).change(|p| p.add_evidence(interpretation, source, start, end, &quote, bearing, &why))?.1)
 }
 
 #[tauri::command(async)]
@@ -391,51 +387,29 @@ fn remove_evidence(app: Shared, id: Id) -> Reply<Snapshot> {
 }
 
 #[tauri::command(async)]
-fn add_puzzle(
-    app: Shared,
-    source: Id,
-    start: usize,
-    end: usize,
-    quote: String,
-    text: String,
-) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.add_puzzle(source, start, end, &quote, &text))?.1)
+fn add_note(app: Shared, note: NoteText) -> Reply<(String, Snapshot)> {
+    lock(&app).change(|p| p.add_note(&note))
 }
 
 #[tauri::command(async)]
-fn answer_puzzle(app: Shared, id: Id, answer: Option<String>, heads: Heads) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.answer_puzzle(id, answer.as_deref(), &heads))?.1)
+fn update_note(app: Shared, id: String, note: NoteText) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.update_note(&id, &note))?.1)
 }
 
 #[tauri::command(async)]
-fn remove_puzzle(app: Shared, id: Id) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.remove_puzzle(id))?.1)
+fn delete_note(app: Shared, id: String) -> Reply<Snapshot> {
+    Ok(lock(&app).change(|p| p.delete_note(&id))?.1)
+}
+
+/// Make a field note into a PDF.
+#[tauri::command(async)]
+fn finish_note(app: Shared, id: String) -> Reply<(Id, Snapshot)> {
+    lock(&app).change(|p| p.finish_note(&id))
 }
 
 #[tauri::command(async)]
-fn add_memo(app: Shared, title: String, text: String) -> Reply<(Id, Snapshot)> {
-    lock(&app).change(|p| p.add_memo(&title, &text, false))
-}
-
-#[tauri::command(async)]
-fn update_memo(
-    app: Shared,
-    id: Id,
-    title: String,
-    text: String,
-    before: MemoBefore,
-) -> Reply<(Heads, Snapshot)> {
-    lock(&app).change(|p| p.update_memo(id, &title, &text, &before))
-}
-
-#[tauri::command(async)]
-fn set_private(app: Shared, id: Id, private: bool) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.set_private(id, private))?.1)
-}
-
-#[tauri::command(async)]
-fn delete_memo(app: Shared, id: Id) -> Reply<Snapshot> {
-    Ok(lock(&app).change(|p| p.delete_memo(id))?.1)
+fn reopen_note(app: Shared, source: Id) -> Reply<(String, Snapshot)> {
+    lock(&app).change(|p| p.reopen_note(source))
 }
 
 #[tauri::command(async)]
@@ -534,22 +508,19 @@ pub fn run() {
             decide,
             add_coding,
             remove_coding,
-            add_reading,
-            remove_reading,
-            add_explanation,
-            update_explanation,
-            delete_explanation,
+            add_interpretation,
+            update_interpretation,
+            set_private,
+            delete_interpretation,
             add_rival,
             remove_rival,
             add_evidence,
             remove_evidence,
-            add_puzzle,
-            answer_puzzle,
-            remove_puzzle,
-            add_memo,
-            update_memo,
-            set_private,
-            delete_memo,
+            add_note,
+            update_note,
+            delete_note,
+            finish_note,
+            reopen_note,
             history,
             connect,
             share,

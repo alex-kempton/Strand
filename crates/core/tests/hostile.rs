@@ -15,16 +15,16 @@ const AT: &str = "2027-01-08T09:15:02.123456Z";
 struct Scene {
     t: Team,
     code: Id,
-    memo: Id,
+    idea: Id,
     number: u64,
 }
 
 fn scene() -> Scene {
     let mut t = team();
     let code = t.ana.project.add_code("Trust", RED, None).unwrap();
-    let memo = t.ana.project.add_memo("Ideas", "one", false).unwrap();
+    let idea = t.ana.think("Ideas", "one", false);
     t.settle();
-    Scene { t, code, memo, number: 0 }
+    Scene { t, code, idea, number: 0 }
 }
 
 impl Scene {
@@ -36,7 +36,7 @@ impl Scene {
         format!(r#"{{{parts},"by":"{}","on":"{DEVICE}","at":"{AT}"}}"#, self.ben())
     }
     fn push(&mut self, lines: &[String]) -> String {
-        self.push_as(3, lines)
+        self.push_as(5, lines)
     }
     fn push_as(&mut self, format: u32, lines: &[String]) -> String {
         self.number += 1;
@@ -84,32 +84,28 @@ fn well_formed_forgeries_show_that_these_tests_work() {
 #[test]
 fn changes_strand_would_never_make_are_refused() {
     let mut s = scene();
-    let (code, memo, source, ben) = (s.code, s.memo, s.t.source, s.ben());
+    let (code, e, source, ben) = (s.code, s.idea, s.t.source, s.ben());
     let ana = s.t.ana.snap().me.unwrap();
-    let heads = &s.t.ana.memo(memo).heads;
+    let heads = &s.t.ana.idea(e).heads;
     let title = heads[&Field::Title][0];
-    let e = s.t.ana.project.add_explanation("Time", None).unwrap();
-    let p = s.t.ana.project.add_puzzle(source, 0, 7, "I never", "Odd").unwrap();
-    s.t.settle();
     for parts in [
         // Colours and names that aren't.
         r#""change":"add-code","name":"x","definition":"","colour":"url(https://evil.example/x)","parent":null"#.to_string(),
         r##""change":"add-code","name":"","definition":"","colour":"#aa3333","parent":null"##.into(),
         r##""change":"add-code","name":"a\u0007","definition":"","colour":"#aa3333","parent":null"##.into(),
         // References to the wrong kind of thing.
-        format!(r##""change":"add-code","name":"x","definition":"","colour":"#aa3333","parent":"{memo}""##),
+        format!(r##""change":"add-code","name":"x","definition":"","colour":"#aa3333","parent":"{e}""##),
         format!(r#""change":"add-coding","source":"{code}","code":"{code}","start":0,"end":3"#),
         format!(r#""change":"add-coding","source":"{source}","code":"{source}","start":0,"end":3"#),
         // Passages that aren't there.
         format!(r#""change":"add-coding","source":"{source}","code":"{code}","start":0,"end":99999"#),
         format!(r#""change":"add-coding","source":"{source}","code":"{code}","start":5,"end":2"#),
-        format!(r#""change":"add-reading","source":"{source}","start":3,"end":3,"text":"x""#),
         // Edits that replace something else, or nothing.
         format!(r#""change":"edit-code","code":"{code}","set":{{"name":"x"}},"replaces":{{"name":["{title}"]}}"#),
         format!(r#""change":"edit-code","code":"{code}","set":{{"name":"x"}},"replaces":{{"definition":["{code}"]}}"#),
         format!(r#""change":"edit-code","code":"{code}","set":{{"name":"x"}},"replaces":{{"name":[]}}"#),
         format!(r#""change":"edit-code","code":"{code}","set":{{"title":"x"}},"replaces":{{"title":["{code}"]}}"#),
-        format!(r#""change":"edit-memo","memo":"{code}","set":{{"text":"x"}},"replaces":{{"text":["{code}"]}}"#),
+        format!(r#""change":"edit-interpretation","interpretation":"{code}","set":{{"text":"x"}},"replaces":{{"text":["{code}"]}}"#),
         format!(r#""change":"delete-code","code":"{code}","replaces":{{"name":["{code}"]}}"#),
         // Removing what isn't a coding.
         format!(r#""change":"remove-coding","removes":["{code}"]"#),
@@ -119,32 +115,34 @@ fn changes_strand_would_never_make_are_refused() {
         let line = s.line(&parts);
         s.assert_refused(line);
     }
-    // Explanations and puzzles that point at the wrong things, or say what they can't.
-    let status = |value: &str| {
-        format!(r#""change":"edit-explanation","explanation":"{e}","set":{{"status":"{value}"}},"replaces":{{"status":["{e}"]}}"#)
+    // Interpretations that point at the wrong things, or say what they can't.
+    let set = |field: &str, value: &str| {
+        let old = title;
+        format!(r#""change":"edit-interpretation","interpretation":"{e}","set":{{"{field}":{value}}},"replaces":{{"{field}":["{old}"]}}"#)
     };
-    let answer = |value: &str| {
-        format!(r#""change":"edit-puzzle","puzzle":"{p}","set":{{"answer":"{value}"}},"replaces":{{"answer":["{p}"]}}"#)
+    let (text, length) = (Id::of(format!("{TEXT}\n").as_bytes()), TEXT.len() + 1);
+    let field_note = |note: &str| {
+        format!(r#""change":"add-source","title":"N","pdf":"{text}","sha256":"{text}","length":{length},"pages":[0],"extractor":"x","note":{note}"#)
     };
     for parts in [
-        r#""change":"add-explanation","statement":" ""#.to_string(),
-        r#""change":"add-explanation","statement":"a\u0007""#.into(),
-        status("proven"),
-        status("rejected"),
-        status("rejected\\n "),
-        answer(""),
-        answer("strand:explanation/x"),
-        answer(&format!("strand:explanation/{code}")),
-        format!(r#""change":"edit-explanation","explanation":"{e}","set":{{"answer":null}},"replaces":{{"answer":["{e}"]}}"#),
-        format!(r#""change":"edit-puzzle","puzzle":"{e}","set":{{"answer":"x"}},"replaces":{{"answer":["{e}"]}}"#),
-        format!(r#""change":"delete-explanation","explanation":"{e}","replaces":{{"status":["{e}"]}}"#),
-        format!(r#""change":"add-rival","explanations":["{e}","{e}"]"#),
-        format!(r#""change":"add-rival","explanations":["{}","{}"]"#, e.min(code), e.max(code)),
-        format!(r#""change":"add-evidence","explanation":"{code}","source":"{source}","start":0,"end":3,"bearing":"supports","why":"""#),
-        format!(r#""change":"add-evidence","explanation":"{e}","source":"{source}","start":0,"end":999,"bearing":"supports","why":"""#),
-        format!(r#""change":"add-puzzle","source":"{source}","start":4,"end":4,"text":"x""#),
-        format!(r#""change":"remove-puzzle","removes":["{p}"]"#),
-        format!(r#""change":"remove-evidence","removes":["{p}"]"#),
+        set("status", r#""proven""#),
+        set("status", r#""rejected""#),
+        set("status", r#""rejected\n ""#),
+        set("order", r#""third""#),
+        set("order", "null"),
+        set("title", r#""""#),
+        set("text", "1"),
+        set("name", r#""x""#),
+        format!(r#""change":"delete-interpretation","interpretation":"{e}","replaces":{{"status":["{title}"]}}"#),
+        format!(r#""change":"add-rival","interpretations":["{e}","{e}"]"#),
+        format!(r#""change":"add-rival","interpretations":["{}","{}"]"#, e.min(code), e.max(code)),
+        format!(r#""change":"add-evidence","interpretation":"{code}","source":"{source}","start":0,"end":3,"bearing":"supports","why":"""#),
+        format!(r#""change":"add-evidence","interpretation":"{e}","source":"{source}","start":0,"end":999,"bearing":"supports","why":"""#),
+        format!(r#""change":"add-evidence","interpretation":"{e}","source":"{source}","start":4,"end":4,"bearing":"supports","why":"""#),
+        format!(r#""change":"remove-evidence","removes":["{e}"]"#),
+        field_note(r#"{"date":"2027-02-31","place":""}"#),
+        field_note(r#"{"date":"yesterday","place":""}"#),
+        field_note(r#"{"date":"2027-02-01","place":" x"}"#),
     ] {
         let line = s.line(&parts);
         s.assert_refused(line);
@@ -243,7 +241,7 @@ fn a_text_that_is_not_what_its_source_says_is_refused() {
         let name = format!("people/{}/{DEVICE}/texts/{sha}.txt", s.ben().short());
         put(&s.t.ana.folder, &name, text.as_bytes());
         let line = s.line(&format!(
-            r#""change":"add-source","title":"x","pdf":"{sha}","sha256":"{sha}","length":{length},"pages":[0],"extractor":"x""#
+            r#""change":"add-source","title":"x","pdf":"{sha}","sha256":"{sha}","length":{length},"pages":[0],"extractor":"x","note":null"#
         ));
         s.assert_refused(line);
     }
@@ -254,7 +252,7 @@ fn files_from_a_newer_version_wait_for_an_update() {
     let mut s = scene();
     let before = s.t.ana.snap().fingerprint;
     let note = s.line(r#""change":"note","text":"x""#);
-    s.push_as(5, std::slice::from_ref(&note));
+    s.push_as(6, std::slice::from_ref(&note));
     let line = s.line(r#""change":"add-video","title":"x""#);
     s.push(&[line, note.clone()]);
     // A field this version doesn't know must not be quietly dropped.
@@ -317,92 +315,133 @@ fn leaks(t: &Team, secret: &str) -> Vec<String> {
 }
 
 #[test]
-fn private_memos_are_never_shared() {
+fn what_is_private_is_never_shared() {
     let mut t = team();
-    let secret = t.ana.project.add_memo("Hush", "Mumble", true).unwrap();
-    let link = format!("See [Hush](strand:memo/{secret}).");
-    let open = t.ana.project.add_memo("Open", &link, false).unwrap();
+    let secret = t.ana.think("Hush", "Mumble", true);
+    let link = format!("See [Hush](strand:interpretation/{secret}).");
+    let open = t.ana.think("Open", &link, false);
     let c = t.ana.project.add_code("Trust", RED, None).unwrap();
     t.ana.define(c, &link);
-    t.ana.project.add_reading(t.source, 0, 7, "I never", &link).unwrap();
+    t.ana.project.add_evidence(open, t.source, 0, 7, "I never", Bearing::Unsure, &link).unwrap();
+    // Not even that a passage or another interpretation has to do with it.
+    let evidence = t.ana.project.add_evidence(secret, t.source, 2, 7, "never", Bearing::Supports, "Mumbled").unwrap();
+    let gone = t.ana.project.add_evidence(secret, t.source, 0, 1, "I", Bearing::Supports, "Muttered").unwrap();
+    t.ana.project.remove_evidence(gone).unwrap();
+    let rival = t.ana.project.add_rival(open, secret).unwrap();
+    let hidden = t.ana.project.add_interpretation("second", "Whispered", "", true, Some(secret)).unwrap();
     t.ana.write(secret, "Mumble more");
-    assert_eq!(t.ana.snap().private, [secret]);
+    assert_eq!(t.ana.snap().private, [secret, hidden]);
     t.ana.project.share(&link).unwrap();
     t.settle();
-    for word in ["Hush", "Mumble"] {
+    for word in ["Hush", "Mumble", "Whispered", &evidence.to_string(), &rival.to_string(), &gone.to_string()] {
         assert_eq!(leaks(&t, word), Vec::<String>::new());
     }
-    assert_eq!(t.ben.memo(open).text, format!("See [memo](strand:memo/{secret}).\n"));
-    assert_eq!(t.ben.state().memos.len(), 1);
+    assert_eq!(t.ben.idea(open).text, format!("See [interpretation](strand:interpretation/{secret}).\n"));
+    assert_eq!(t.ben.state().interpretations.len(), 1);
     let private = &t.ana.project.history(Some(secret), 9).unwrap()[0];
     assert!(private.message.ends_with("(private)"));
 
     // Shared as it is now; what it was before stays here.
     t.ana.project.set_private(secret, false).unwrap();
-    assert_eq!(t.ana.snap().unshared, 2);
+    // It, its first version, the evidence and one of its rivals.
+    assert_eq!(t.ana.snap().unshared, 4);
     t.ana.write(secret, "Out loud");
     t.settle();
-    assert_eq!((t.ben.memo(secret).title.as_str(), t.ben.memo(secret).text.as_str()), ("Hush", "Out loud\n"));
+    assert_eq!((t.ben.idea(secret).title.as_str(), t.ben.idea(secret).text.as_str()), ("Hush", "Out loud\n"));
+    assert_eq!((t.ben.state().evidence.len(), t.ben.state().rivals.len()), (2, 1));
+    assert_eq!(t.ana.state().rivals.len(), 2);
+    assert!(leaks(&t, "Whispered").is_empty() && leaks(&t, "Muttered").is_empty() && leaks(&t, &hidden.to_string()).is_empty());
     assert!(t.ana.project.set_private(secret, true).is_err());
     let versions = |p: &Person| p.project.history(Some(secret), 9).unwrap().len();
     assert!(versions(&t.ana) > versions(&t.ben));
 }
 
 #[test]
-fn earlier_versions_of_a_private_memo_stay_here() {
+fn earlier_versions_of_something_private_stay_here() {
     let mut t = team();
-    let m = t.ana.project.add_memo("First title", "Mumble", true).unwrap();
-    let now = t.ana.memo(m);
-    let before = MemoBefore { title: now.title, text: now.text, heads: now.heads };
-    t.ana.project.update_memo(m, "Second title", "Clear", &before).unwrap();
+    let m = t.ana.think("First title", "Mumble", true);
+    t.ana.rethink(m, |i| {
+        i.title = "Second title".into();
+        i.text = "Clear".into();
+    })
+    .unwrap();
     t.ana.project.set_private(m, false).unwrap();
     t.settle();
-    assert_eq!(t.ben.memo(m).title, "Second title");
+    assert_eq!(t.ben.idea(m).title, "Second title");
     assert!(leaks(&t, "First title").is_empty() && leaks(&t, "Mumble").is_empty());
 }
 
 #[test]
-fn a_memo_can_be_made_private_until_it_is_shared() {
+fn an_interpretation_can_be_made_private_until_it_is_shared() {
     let mut t = team();
-    let m = t.ana.project.add_memo("Hush", "Mumble", false).unwrap();
+    let m = t.ana.think("Hush", "Mumble", false);
     assert_eq!(t.ana.snap().unsent, [m]);
     t.ana.write(m, "Mumble more");
+    let open = t.ana.think("Open", "", false);
+    t.ana.project.add_rival(open, m).unwrap();
+    for quote in ["I", "I never"] {
+        let e = t.ana.project.add_evidence(m, t.source, 0, quote.len(), quote, Bearing::Supports, "Mumble").unwrap();
+        if quote == "I" {
+            t.ana.project.remove_evidence(e).unwrap();
+        }
+    }
     t.ana.project.set_private(m, true).unwrap();
-    assert_eq!((t.ana.snap().unshared, t.ana.memo(m).text.as_str()), (0, "Mumble more\n"));
+    assert_eq!((t.ana.state().evidence.len(), t.ana.state().rivals.len()), (1, 1));
+    assert_eq!((t.ana.snap().unshared, t.ana.idea(m).text.as_str()), (2, "Mumble more\n"));
     t.settle();
-    assert!(leaks(&t, "Hush").is_empty() && leaks(&t, "Mumble").is_empty());
+    assert!(leaks(&t, "Hush").is_empty() && leaks(&t, "Mumble").is_empty() && leaks(&t, &m.to_string()).is_empty());
 }
 
 /// Its ID is known from a link, but that gives no hold on it.
 #[test]
-fn a_private_memo_cannot_be_edited_from_outside() {
+fn something_private_cannot_be_edited_from_outside() {
     let mut s = scene();
-    let m = s.t.ana.project.add_memo("Hush", "Mumble", true).unwrap();
+    let m = s.t.ana.think("Hush", "Mumble", true);
     let line = s.line(&format!(
-        r#""change":"edit-memo","memo":"{m}","set":{{"text":"gotcha"}},"replaces":{{"text":["{m}"]}}"#
+        r#""change":"edit-interpretation","interpretation":"{m}","set":{{"text":"gotcha"}},"replaces":{{"text":["{m}"]}}"#
     ));
-    s.push(&[line]);
+    let source = s.t.source;
+    let evidence = s.line(&format!(
+        r#""change":"add-evidence","interpretation":"{m}","source":"{source}","start":0,"end":3,"bearing":"supports","why":"""#
+    ));
+    s.push(&[line, evidence]);
     s.t.ana.receive();
-    assert_eq!(s.t.ana.memo(m).text, "Mumble\n");
+    assert!(s.t.ana.state().evidence.is_empty());
+    assert_eq!(s.t.ana.idea(m).text, "Mumble\n");
     assert_eq!(s.t.ana.state().decisions.len(), 0);
 }
 
 #[test]
-fn a_memo_shared_after_a_backup_does_not_become_private_again() {
+fn something_shared_after_a_backup_does_not_become_private_again() {
     let mut t = team();
-    let m = t.ana.project.add_memo("Hush", "old", true).unwrap();
+    let m = t.ana.think("Hush", "old", true);
+    let other = t.ana.think("Same", "same", true);
+    t.ana.project.add_rival(m, other).unwrap();
+    let add = |t: &mut Team, i, end, quote| t.ana.project.add_evidence(i, t.source, 0, end, quote, Bearing::Supports, "").unwrap();
+    add(&mut t, other, 1, "I");
     let backup = t.dir.path().join("a.strandbackup");
+    let regretted = add(&mut t, m, 7, "I never");
     t.ana.project.back_up(&backup).unwrap();
+    t.ana.project.remove_evidence(regretted).unwrap();
     t.ana.project.set_private(m, false).unwrap();
+    t.ana.project.set_private(other, false).unwrap();
     t.ana.write(m, "new");
     t.settle();
     let mut again = Project::restore(&backup, &t.dir.path().join("again")).unwrap();
     again.connect(t.ana.folder.to_str().unwrap()).unwrap();
     let snap = again.snapshot().unwrap();
     // The shared one, and what the backup had as a memo of its own.
-    let texts: Vec<&str> = snap.state.memos.iter().map(|m| m.text.as_str()).collect();
+    let texts: Vec<&str> = snap.state.interpretations.iter().map(|m| m.text.as_str()).collect();
     assert!(texts.contains(&"new\n") && texts.contains(&"old\n"), "{texts:?}");
     assert!(snap.private.len() == 1 && snap.private[0] != m);
+    // Evidence that was taken back before sharing is with that one, and still private.
+    let of = |id| snap.state.evidence.iter().filter(|e| e.interpretation == id).count();
+    assert_eq!((of(snap.private[0]), of(m), of(other)), (1, 0, 1));
+    assert_eq!((snap.state.rivals.len(), snap.unshared), (1, 0));
+    drop(again);
+    let again = Project::open(&t.dir.path().join("again")).unwrap();
+    assert_eq!(again.state(), &snap.state);
+    assert_eq!(again.snapshot().unwrap().fingerprint, t.ana.snap().fingerprint);
 }
 
 #[test]
@@ -415,7 +454,8 @@ fn backups_stay_out_of_the_shared_folder() {
 
 #[test]
 fn damaged_and_doctored_backups_are_refused() {
-    let t = team();
+    let mut t = team();
+    t.ana.project.add_note(&note("Waiting room", "Quiet.")).unwrap();
     let good = t.dir.path().join("a.strandbackup");
     t.ana.project.back_up(&good).unwrap();
     let bytes = fs::read(&good).unwrap();
@@ -423,7 +463,11 @@ fn damaged_and_doctored_backups_are_refused() {
     let at = bytes.windows(5).position(|w| w == b"Study").unwrap();
     let mut doctored = bytes.clone();
     doctored[at] = b's';
-    for bad in [b"hello".to_vec(), bytes[..bytes.len() / 2].to_vec(), doctored] {
+    // A draft that can't be read, which would keep the project from opening later.
+    let at = bytes.windows(8).position(|w| w == b"{\"title\"").unwrap();
+    let mut unreadable = bytes.clone();
+    unreadable[at] = b'[';
+    for bad in [b"hello".to_vec(), bytes[..bytes.len() / 2].to_vec(), doctored, unreadable] {
         let file = t.dir.path().join("b.strandbackup");
         fs::write(&file, bad).unwrap();
         assert!(Project::restore(&file, &root).is_err());
@@ -459,7 +503,7 @@ fn folders_that_hold_something_else_are_refused() {
         body.push_str(&format!("{{\"changes\":0,\"sha256\":\"{sha}\"}}\n"));
         (format!("people/{}/{DEVICE}/000001-{}.strand", &id[..16], sha.short()), body)
     };
-    for (strand, why) in [(2, "earlier version"), (5, "newer version")] {
+    for (strand, why) in [(4, "earlier version"), (6, "newer version")] {
         let (name, body) = share(strand);
         refused(&|| put(&folder, &name, body.as_bytes()), why);
     }

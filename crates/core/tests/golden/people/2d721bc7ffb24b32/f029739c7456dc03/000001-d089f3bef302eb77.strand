@@ -1,0 +1,5 @@
+{"strand":5,"project":"c16271594d8654f8969a5e63d0a72070ec804fdd60bd2bd61ffae7158f866e0d","person":"2d721bc7ffb24b32e9db020b7221b54f4a26e29dcc682b2746ce586247d13fa8","device":"f029739c7456dc03","number":1,"previous":null}
+{"change":"add-person","name":"Ana","on":"f029739c7456dc03","at":"2026-12-26T18:01:23.070021Z"}
+{"change":"create-project","name":"Study","by":"2d721bc7ffb24b32e9db020b7221b54f4a26e29dcc682b2746ce586247d13fa8","on":"f029739c7456dc03","at":"2026-12-26T18:01:23.070163Z"}
+{"change":"add-source","title":"Interview 1","pdf":"fb514bd6b96c3bb7245bfbcf38431b5037852025b4389916d3efa98e1d3889c5","sha256":"0795137ef8dd9085230ad36b7188aa64d14d72e3973b899c5b66976b460fbfcd","length":25,"pages":[0],"extractor":"test","note":null,"by":"2d721bc7ffb24b32e9db020b7221b54f4a26e29dcc682b2746ce586247d13fa8","on":"f029739c7456dc03","at":"2026-12-26T18:01:23.072746Z"}
+{"changes":3,"sha256":"d089f3bef302eb77c5508a4d1f2b27d367705b0ba8dec7fcbfc2b9ad36189bec"}

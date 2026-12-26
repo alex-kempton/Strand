@@ -1,26 +1,27 @@
 # Strand
 
-An app for Mac, Linux and iPad for coding qualitative texts together. *Strand is a working title.*
+An app for Mac, Linux and iPad for interpreting qualitative texts together. *Strand is a working title.*
 
 - **Add PDFs**, and read, code and quote right on their pages. Colleagues get exactly the
-  same file. Save field notes and other texts as PDF first.
-- **Code** passages, and see everything gathered under a code.
-- **Write memos** about your thinking. They stay editable, and every version is kept. Type `[[` to link to anything in the project, and quote passages without having to code them.
-- **Interpret with the source beside you.** Quotes land where you are writing, and
-  lead back to their place in the source.
-- **Return to a passage.** Write down what it says to you, and add a new annotation
-  when you see it differently. Earlier annotations, and your colleagues', stay beside it.
-- **Test your explanations.** Write down what you think is going on, and gather passages that
-  support it, challenge it, or that you're unsure about. Set a rival beside it, or
+  same file.
+- **Write field notes** in Strand. A draft stays on your computer. When you finish it, it
+  becomes a PDF that you can code, quote and link like any other source.
+- **Write interpretations**, with the source beside you. *First order* is what something means
+  to the people you study, as you understand it. *Second order* is what you think is going on. They
+  aren't steps to climb: move back and forth, and move an interpretation when you see it differently.
+- **Keep them close to the text.** Quotes land where you are writing and lead back to their
+  place. Gather passages that support an interpretation, challenge it, or that you're unsure about. Type
+  `[[` to link to anything in the project.
+- **Leave questions open.** Set a rival beside an interpretation, hold it for now, or
   reject it and say why. Every earlier version stays.
-- **Keep track of puzzles**: passages that don't fit. Each stays open until something accounts for it.
+- **Code** passages with quick labels, and see everything gathered under one.
 - **Share** through a folder that OneDrive or Nextcloud keeps up to date. Press
   "Share" when you are ready; colleagues' work arrives by itself. Everyone's coding is
   kept separately. If two people change the same thing, both versions are kept and
   you decide between them whenever you like.
-- **Keep a memo private.** It stays on your computer, and so does its title.
+- **Keep an interpretation private.** It stays on your computer, and so does its title.
 
-![A source and an interpretation side by side, with earlier annotations of a passage](docs/interpreting.png)
+![A source and an interpretation side by side, with what people make of a passage below it](docs/interpreting.png)
 
 ![Two people's overlapping codes on one interview](docs/5-overlap.png)
 
@@ -30,7 +31,8 @@ Status: early prototype. Don't rely on it as the only copy of real data.
 
 **What stays on your computer**
 
-- Memos marked private. Where a shared memo links to one, colleagues see "private memo".
+- Unfinished field notes.
+- Interpretations marked private. Where a shared one links to it, colleagues see "private interpretation".
 - Everything you do until you press Share, and all of it if you never do.
 
 Strand contacts no server and has no accounts. It only writes to the folder you choose.
@@ -38,7 +40,7 @@ Strand contacts no server and has no accounts. It only writes to the folder you 
 **What sharing means**
 
 - **It can't be undone.** Everyone who can open the folder gets the PDFs, coding,
-  annotations, explanations, puzzles and shared memos, with who did what and when. Deleting something later
+  finished field notes and shared interpretations, with who did what and when. Deleting something later
   hides it, but it stays in the history and in colleagues' copies.
 - **PDFs are shared as they are, with every name in them.** Strand can't take names out, so
   do that before you add a PDF, in the document it was made from. Black boxes drawn over
@@ -56,8 +58,8 @@ Strand contacts no server and has no accounts. It only writes to the folder you 
   can't read them. They aren't encrypted, so turn on your computer's disk encryption.
 - Everything received is checked. Faulty files are ignored and
   mentioned, and a file that goes missing never deletes anything here.
-- Unshared work and private memos exist **only on this computer**. Use *Back up…* to
-  save everything in one file. That file holds your private memos and can be read by
+- Unshared work and private or unfinished texts exist **only on this computer**. Use *Back up…* to
+  save everything in one file. That file holds your private texts too, and can be read by
   anyone who has it.
 
 If you find a security problem, please report it privately through the
@@ -96,12 +98,12 @@ the iPad's backups, such as iCloud Backup, unless you turn that off for Strand i
 
 ## Projects from an earlier version
 
-If you share a project, everyone should update. Without this version, colleagues don't see
-explanations, evidence and puzzles, and can't newly join a project that has them.
+Memos, annotations, explanations and puzzles have become interpretations and field notes, and
+projects are stored differently. This version can't open earlier projects, and never changes them. To
+keep working on one, use Strand from commit `079d644`, from `6f8ab0c` if its sources were
+texts, or from `9f1cf26` if it was still a git repository.
 
-Before every source was a PDF, projects were stored differently. This version can't open
-those and never changes them. To keep working on one, use Strand from commit `6f8ab0c`, or
-from `9f1cf26` if it was still a git repository.
+Everyone who shares a project should use the same version.
 
 ## Develop
 
@@ -125,4 +127,5 @@ The project format, and how work is combined, are described in [docs/FORMAT.md](
 
 ## Licence
 
-GNU General Public License v3. See [LICENSE](LICENSE).
+GNU General Public License v3. See [LICENSE](LICENSE). The fonts in `crates/core/fonts` have
+their own free licences, which are beside them.

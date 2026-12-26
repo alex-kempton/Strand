@@ -19,7 +19,7 @@ export function ShareDialog(props: {
 
   const first = choosing || !isApproved(snap.id, folder);
   const nothing = !choosing && snap.unshared === 0 && !note.trim();
-  const hidden = snap.memos.filter((m) => snap.private.includes(m.id)).length;
+  const hidden = snap.private.length + snap.drafts.length;
 
   const go = async (work: () => Promise<void>) => {
     setBusy(true);
@@ -128,8 +128,8 @@ export function ShareDialog(props: {
           <>
             <p className="warning">
               Sharing can't be undone. Everyone who can open that folder gets your PDFs, coding,
-              annotations, explanations, puzzles and shared memos, with their history. What you share stays in the history,
-              even if you delete it later. Private memos are never shared.
+              finished field notes and interpretations, with their history. What you share stays in the history,
+              even if you delete it later. Private interpretations and unfinished field notes are never shared.
             </p>
             <label className="check">
               <input
@@ -146,8 +146,8 @@ export function ShareDialog(props: {
           {snap.unshared === 0 ? "Everything has been shared." : `${changes(snap.unshared)} to share.`}
           {hidden > 0 &&
             (hidden === 1
-              ? " 1 private memo stays on this computer."
-              : ` ${hidden} private memos stay on this computer.`)}
+              ? " 1 private or unfinished text stays on this computer."
+              : ` ${hidden} private or unfinished texts stay on this computer.`)}
         </p>
         <label className="field">
           Note for your colleagues (optional)
