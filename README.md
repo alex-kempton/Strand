@@ -2,7 +2,8 @@
 
 An app for Mac, Linux and iPad for coding qualitative texts together. *Strand is a working title.*
 
-- **Add sources** from PDFs or text files: you check and anonymise the text, then freeze it.
+- **Add PDFs**, and read, code and quote right on their pages. Colleagues get exactly the
+  same file. Save field notes and other texts as PDF first.
 - **Code** passages, and see everything gathered under a code.
 - **Write memos** about your thinking. They stay editable, and every version is kept. Type `[[` to link to a code, source or memo, and quote passages without having to code them.
 - **Interpret with the source beside you.** Quotes land where you are writing, and
@@ -25,7 +26,6 @@ Status: early prototype. Don't rely on it as the only copy of real data.
 
 **What stays on your computer**
 
-- Original files, such as the PDF with real names in it.
 - Memos marked private. Where a shared memo links to one, colleagues see "private memo".
 - Everything you do until you press Share, and all of it if you never do.
 
@@ -33,10 +33,13 @@ Strand contacts no server and has no accounts. It only writes to the folder you 
 
 **What sharing means**
 
-- **It can't be undone.** Everyone who can open the folder gets the texts, coding,
+- **It can't be undone.** Everyone who can open the folder gets the PDFs, coding,
   readings and shared memos, with who did what and when. Deleting something later
-  hides it, but it stays in the history and in colleagues' copies. Anonymise a text
-  before freezing it. Until you first share a source, you can still remove it completely.
+  hides it, but it stays in the history and in colleagues' copies.
+- **PDFs are shared as they are, with every name in them.** Strand can't take names out, so
+  do that before you add a PDF, in the document it was made from. Black boxes drawn over
+  words often leave the words underneath. Strand lets you search a PDF for names first, but
+  that doesn't cover pictures. Until you first share a source, you can still remove it completely.
 - **Files in the folder aren't encrypted.** Whoever runs your OneDrive or Nextcloud
   can read them, and so can anyone you share the folder with. Use a place your ethics
   approval and data agreements allow.
@@ -89,13 +92,14 @@ the iPad's backups, such as iCloud Backup, unless you turn that off for Strand i
 
 ## Projects from an earlier version
 
-Earlier versions stored a project as a git repository. This version can't open those
-and never changes them. To keep working on one, use Strand from commit `9f1cf26`.
+Before every source was a PDF, projects were stored differently. This version can't open
+those and never changes them. To keep working on one, use Strand from commit `6f8ab0c`, or
+from `9f1cf26` if it was still a git repository.
 
 ## Develop
 
 ```sh
-npm test                                       # clean-up and offset logic
+npm test                                       # reading PDFs and finding passages on the page
 cargo test -p strand-core                      # two and three people sharing a project
 npm run tauri build -- --debug --no-bundle     # build, then (Linux only):
 xvfb-run -s "-screen 0 1400x1200x24" npm run e2e
@@ -107,7 +111,7 @@ Every change to `main` is built and tested on Linux, Mac and an iPad simulator.
 |---|---|
 | `crates/core` | Changes, combining them, storage and the shared folder. No interface code. |
 | `src-tauri` | App shell that exposes the core to the interface |
-| `src` | Interface (React) and PDF text extraction (PDF.js) |
+| `src` | Interface (React), and reading and showing PDFs (PDF.js) |
 | `e2e` | Real copies of the app working together |
 
 The project format, and how work is combined, are described in [docs/FORMAT.md](docs/FORMAT.md).

@@ -19,24 +19,25 @@ const dir = mkdtempSync(join(tmpdir(), "strand-e2e-"));
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** A three-page PDF with a running header, page numbers and wrapped lines. */
-function samplePdf() {
-  const pages = [
-    ["Interviewer: Can you tell me how it was when you", "first arrived at the clinic?", "Maria Lopez: I never felt safe there. The staff were", "kind, but nobody ex-", "plained what would happen."],
-    ["Interviewer: And later on?", "Maria Lopez: Later I met one nurse who listened. That", "changed things. I started to trust her, and then I", "could ask questions."],
-    ["Interviewer: Is there anything else?", "Maria Lopez: Only that it should not depend on luck."],
-  ];
-  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"];
+/** An interview: three pages with a running header, page numbers and wrapped lines. */
+const interview = (who) => [
+  ["Interviewer: Can you tell me how it was when you", "first arrived at the clinic?", `${who}: I never felt safe there. The staff were`, "kind, but nobody ex-", "plained what would happen."],
+  ["Interviewer: And later on?", `${who}: Later I met one nurse who listened. That`, "changed things. I started to trust her, and then I", "could ask questions."],
+  ["Interviewer: Is there anything else?", `${who}: Only that it should not depend on luck.`],
+];
+function makePdf(pages, { header = "", author = "", turned = false } = {}) {
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>"];
   const kids = [];
   pages.forEach((lines, i) => {
     const text = (x, y, s) => `BT /F1 12 Tf ${x} ${y} Td (${s.replace(/[()\\]/g, "\\$&")}) Tj ET\n`;
-    let stream = text(72, 760, "Patient Experience Study") + text(300, 40, String(i + 1));
+    let stream = header && text(72, 760, header) + text(300, 40, String(i + 1));
     lines.forEach((line, n) => (stream += text(72, 700 - n * 16, line)));
     objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}endstream`);
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${objects.length} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`);
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] ${turned ? "/Rotate 90 " : ""}/Contents ${objects.length} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`);
     kids.push(`${objects.length} 0 R`);
   });
   objects[1] = `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${kids.length} >>`;
+  objects.push(`<< /Author (${author}) >>`);
   let out = "%PDF-1.4\n";
   const offsets = objects.map((o, i) => {
     const at = out.length;
@@ -46,7 +47,7 @@ function samplePdf() {
   const xref = out.length;
   out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
   out += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
-  return out + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return out + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info ${objects.length} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
 }
 
 class Person {
@@ -116,47 +117,63 @@ class Person {
   text(css = "body") {
     return this.run("return document.querySelector(arguments[0])?.innerText ?? ''", css);
   }
+  /** The first and last letter of some words on the pages, which may be on different lines. */
+  static LOCATE = `const texts = [];
+    if (!document.querySelector(".text")) return null;
+    const walk = document.createTreeWalker(document.querySelector(".text"), NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode()); ) if (n.parentElement.closest(".textLayer"))
+      [...n.data].forEach((c, i) => c.trim() && texts.push([n, i, c]));
+    const wanted = arguments[0].replace(/\\s/g, "");
+    const at = texts.map((t) => t[2]).join("").indexOf(wanted);
+    if (at < 0) return null;
+    const [first, last] = [texts[at], texts[at + wanted.length - 1]];`;
+  async locate(script, words) {
+    for (let i = 0; i < 100; i++) {
+      const found = await this.run(Person.LOCATE + script, words);
+      if (found) return found;
+      await sleep(100);
+    }
+    await this.find(".text", words);
+    throw new Error(`${this.name}: "${words}" isn't on the pages`);
+  }
   /** Select words by dragging the real mouse pointer across them. */
   async select(words) {
-    await this.find(".text", words);
-    const box = await this.run(
-      `const walk = document.createTreeWalker(document.querySelector(".text"), NodeFilter.SHOW_TEXT);
-       for (let n; (n = walk.nextNode()); ) {
-         const at = n.data.indexOf(arguments[0]);
-         if (at < 0) continue;
-         const r = document.createRange();
-         r.setStart(n, at); r.setEnd(n, at + arguments[0].length);
-         const rects = r.getClientRects(), a = rects[0], b = rects[rects.length - 1];
-         return { x1: a.left, y1: a.top + a.height / 2, x2: b.right, y2: b.top + b.height / 2 };
-       }`,
+    await this.locate(`first[0].parentElement.scrollIntoView({ block: "center" }); return true;`, words);
+    await sleep(200);
+    const box = await this.locate(
+      `const box = ([n, i]) => { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); return r.getBoundingClientRect(); };
+       const a = box(first), b = box(last);
+       // On a page turned on its side, lines run downwards.
+       if (first[0].parentElement.closest("[data-main-rotation='90']")) {
+         return { x1: a.left + a.width / 2, y1: a.top + 1, x2: b.left + b.width / 2, y2: b.bottom };
+       }
+       return { x1: a.left + 1, y1: a.top + a.height / 2, x2: b.right, y2: b.top + b.height / 2 };`,
       words,
     );
-    assert(box, `"${words}" not found`);
     const move = (x, y) => ({ type: "pointerMove", duration: 50, x: Math.round(x), y: Math.round(y) });
     await this.call("POST", "/actions", {
       actions: [{
         type: "pointer", id: "mouse", parameters: { pointerType: "mouse" },
-        actions: [move(box.x1 + 1, box.y1), { type: "pointerDown", button: 0 }, move(box.x2 - 1, box.y2), move(box.x2, box.y2), { type: "pointerUp", button: 0 }],
+        actions: [move(box.x1, box.y1), { type: "pointerDown", button: 0 }, move(box.x2 - 1, box.y2 - 1), move(box.x2, box.y2), { type: "pointerUp", button: 0 }],
       }],
     });
   }
   /** Select as touch does: the system changes the selection, then a button. */
   async touchSelect(words) {
-    await this.find(".text", words);
-    const found = await this.run(
-      `const text = document.querySelector(".text");
-       text.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
-       const walk = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
-       for (let n; (n = walk.nextNode()); ) {
-         const at = n.data.indexOf(arguments[0]);
-         if (at < 0) continue;
-         getSelection().setBaseAndExtent(n, at, n, at + arguments[0].length);
-         return true;
-       }`,
+    await this.locate(
+      `document.querySelector(".text").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+       getSelection().setBaseAndExtent(first[0], first[1], last[0], last[1] + 1);
+       return true;`,
       words,
     );
-    assert(found, `"${words}" not found`);
     await this.click(".code-this");
+  }
+  /** Choose a PDF, look at it, and add it. */
+  async addPdf(path) {
+    await this.type(".file-button input", path);
+    await this.click("#add-source:not(:disabled)");
+    await this.click("#add-now");
+    await this.find(".text .textLayer");
   }
   /** Open something from the list, which narrow screens hide. */
   async open(css, text) {
@@ -233,7 +250,16 @@ const memoText = (p) =>
 
 try {
   const pdf = join(dir, "Interview 1.pdf");
-  writeFileSync(pdf, samplePdf(), "latin1");
+  writeFileSync(pdf, makePdf(interview("P1"), { header: "Patient Experience Study" }), "latin1");
+  // As it came from the transcriber, with names.
+  const named = join(dir, "Named.pdf");
+  writeFileSync(named, makePdf(interview("Maria Lopez"), { author: "M. Lopez" }), "latin1");
+  const scan = join(dir, "Scan.pdf");
+  writeFileSync(scan, makePdf([[]]), "latin1");
+  const word = join(dir, "Letter.docx");
+  writeFileSync(word, "PK\x03\x04 not a PDF", "latin1");
+  const notes = join(dir, "Field notes.pdf");
+  writeFileSync(notes, makePdf([["Waiting room, 9 am.", "Caf\xe9 closed. P1 waves."]], { turned: true }), "latin1");
 
   const [ana, ben, cy] = await Promise.all([
     Person.start("Ana", 4551),
@@ -251,35 +277,52 @@ try {
   await ana.field("Your name", "Ana");
   await ana.click("button.primary", "Create project");
   await ana.find("#share");
-  await ana.type(".file-button input", pdf);
-  await ana.find("canvas");
-  await ana.click(".tools button", "Remove headers");
-  await ana.click(".tools button", "Join broken lines");
-  await ana.type("[aria-label='Find a name']", "Maria Lopez");
-  await ana.type("[aria-label='Replace it with']", "P1");
-  await ana.click(".tools button", "Replace everywhere");
-  await ana.find(".note", "3 times");
-  await ana.shot("2-import");
-  await ana.click("button", "Freeze text…");
-  await ana.click("#freeze");
-  await ana.find(".text", "I never felt safe there.");
-  const frozen = await ana.run("return document.querySelector('.text').textContent");
-  assert.equal(
-    frozen,
-    "Interviewer: Can you tell me how it was when you first arrived at the clinic?\n" +
-      "P1: I never felt safe there. The staff were kind, but nobody explained what would happen.\n" +
-      "Interviewer: And later on?\n" +
-      "P1: Later I met one nurse who listened. That changed things. I started to trust her, and then I could ask questions.\n" +
-      "Interviewer: Is there anything else?\nP1: Only that it should not depend on luck.\n",
-  );
 
-  // She codes across a page break and creates codes as she goes.
+  // Files that can't be used are explained.
+  for (const [file, why] of [[word, "only takes PDFs"], [scan, "text recognition"]]) {
+    await ana.type(".file-button input", file);
+    await ana.find(".checks", why);
+    assert(await ana.run("return document.querySelector('#add-source').disabled"));
+    await ana.click("button", "Cancel");
+  }
+  // She checks for names, finds some, and takes the right file instead.
+  await ana.type(".file-button input", named);
+  await ana.type("#find-name", "lopez");
+  await ana.find("#found button", "3");
+  await ana.find("#found", "Author: M. Lopez");
+  await ana.find("mark.found", "Lopez");
+  await ana.type("#title", "Lopez", { clear: true });
+  await ana.find("#found", "Title above: Lopez");
+  await ana.shot("2-import");
+  await ana.click("button", "Cancel");
+  await ana.type(".file-button input", pdf);
+  await ana.type("#find-name", "Lopez");
+  await ana.find("#found", "Not found");
+  await ana.find(".checks", "Patient Experience Study");
+  await ana.click("#add-source:not(:disabled)");
+  await ana.click("#add-now");
+  await ana.find(".text .picture canvas");
+
+  // Headers can't be coded. Everything else can.
+  await ana.select("Patient Experience Study");
+  await ana.find(".toast", "can't be coded");
+  await ana.click(".toast button");
   await ana.select("I never felt safe there.");
   await ana.type("#pick-code", "Safety");
   await ana.shot("3-coding");
   await ana.type("#pick-code", "\uE007");
   await ana.find("mark", "I never felt safe");
+  // Larger pages keep the same words in view.
+  await ana.locate(`first[0].parentElement.scrollIntoView({ block: "center" }); return true;`, "started to trust her");
+  await ana.click("[aria-label=Larger]");
+  await sleep(300);
+  assert(await ana.locate(`const y = first[0].parentElement.getBoundingClientRect().top; return y > 60 && y < innerHeight;`, "started to trust her"));
+  await ana.click("[aria-label=Smaller]");
   await ana.code("I started to trust her", "Trust");
+  // A word divided over two lines is whole in what is quoted.
+  await ana.code("kind, but nobody ex-plained", "Silence");
+  await ana.click("mark[data-ids]", "plained");
+  await ana.find("aside q", "kind, but nobody explained");
 
   // She shares it through a folder, after agreeing to what that means.
   await ana.click("#share");
@@ -304,7 +347,12 @@ try {
   await ben.open(".sources button", "Interview 1");
   await ben.find("mark", "I never felt safe");
   assert(await ben.run("return document.querySelector('#project-list').hidden"));
-  await ben.touchSelect("nobody explained what would happen");
+  // Across pages, without the header in between.
+  await ben.touchSelect("what would happen. Patient Experience Study 2 Interviewer: And later on?");
+  await ben.click(".write-reading");
+  await ben.find("aside q", "what would happen.\nInterviewer: And later on?");
+  await ben.click(".close-details");
+  await ben.touchSelect("nobody ex-plained what would happen");
   await ben.shot("8-touch");
   await ben.type("#pick-code", "Being kept in the dark\uE007");
   await ben.find("mark", "nobody");
@@ -364,18 +412,8 @@ try {
   const buttons = await ana.run("return document.querySelectorAll('aside li button').length");
   assert.equal(buttons, 1);
 
-  // Ana adds a plain text file, in an older encoding, and starts a memo.
-  const notes = join(dir, "Field notes.txt");
-  writeFileSync(notes, "Waiting room, 9 am.\r\nCaf\xe9 closed. Maria Lopez waves.\r\n", "latin1");
-  await ana.type(".file-button input", notes);
-  await ana.find(".note", "accented letters");
-  await ana.type("[aria-label='Find a name']", "Maria Lopez");
-  await ana.type("[aria-label='Replace it with']", "P1");
-  await ana.click(".tools button", "Replace everywhere");
-  await ana.shot("10-text");
-  await ana.click("button", "Freeze text…");
-  await ana.click("#freeze");
-  await ana.find(".text", "Café closed. P1 waves.");
+  // Ana adds a page that is turned on its side, and starts a memo.
+  await ana.addPdf(notes);
   await ana.code("closed", "Barriers");
 
   await ana.click("[aria-label='Add a memo']");
@@ -496,6 +534,7 @@ try {
   await ana.type("#reading", "Or perhaps she is thanking that one nurse.");
   await ana.click("#add-reading");
   await ana.find(".readings li:nth-child(2)", "thanking");
+  await sleep(200);
   assert(await ana.visible(".text .focus"), "Ana can see the passage she is reading");
   await ana.shot("18-beside");
   await ana.click("#close-memo");
@@ -521,6 +560,7 @@ try {
   await ben.type("#reading", "I hear anger here.");
   await ben.click("#add-reading");
   await ben.find(".readings li:nth-child(3)", "Ben");
+  await sleep(200);
   assert(await ben.visible(".text .focus"), "Ben can see the passage he is reading");
   await ben.shot("20-beside-narrow");
   await ben.share();
@@ -548,12 +588,11 @@ try {
   await ana.shot("22-messages");
   await ana.click("#share-cancel");
 
-  // The original files stayed with Ana.
-  const files = (p) => readdirSync(join(dir, p.name, "data"), { recursive: true }).map(String);
-  const originals = files(ana).filter((f) => /originals\/./.test(f)).map((f) => f.slice(-4));
-  assert.deepEqual(originals.sort(), [".pdf", ".txt"]);
-  assert(!files(ben).some((f) => /originals\/./.test(f)));
-  assert(!inFolder(ana).includes("Maria"));
+  // Both have exactly the same PDFs.
+  const pdfs = (p) => readdirSync(join(dir, p.name, "data"), { recursive: true }).map(String).filter((f) => /\/pdfs\/./.test(f)).map((f) => f.slice(-68)).sort();
+  assert.equal(pdfs(ana).length, 2);
+  assert.deepEqual(pdfs(ana), pdfs(ben));
+  assert(!inFolder(ana).includes("Lopez"));
 
   // Ana makes a backup, codes something, and is reminded that it isn't shared.
   const backup = join(dir, "backup.strandbackup");
@@ -590,7 +629,7 @@ try {
   await ben.find("dialog", "safe in the shared folder");
   await ben.click("dialog button.danger");
   await ben.find(".recent", "No projects yet");
-  assert(!files(ben).some((f) => f.endsWith("project.db")));
+  assert(!readdirSync(join(dir, "Ben", "data"), { recursive: true }).some((f) => /project\.db$|\.pdf$/.test(f)));
 
   // On iPad, everything but sharing works.
   assert(!(await cy.text(".tabs")).includes("Join"));
@@ -598,9 +637,7 @@ try {
   await cy.field("Project name", "On my own");
   await cy.field("Your name", "Cy");
   await cy.click("button.primary", "Create project");
-  await cy.type(".file-button input", notes);
-  await cy.click("button", "Freeze text…");
-  await cy.click("#freeze");
+  await cy.addPdf(notes);
   await cy.touchSelect("closed");
   await cy.type("#pick-code", "Barriers\uE007");
   await cy.find("mark", "closed");
